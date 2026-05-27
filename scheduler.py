@@ -155,10 +155,13 @@ def _load_routines_from_yaml(schedule, config_path: Path, is_plugin: bool = Fals
                 if make_id in _disabled:
                     print(f"  [{source_label}] skipped disabled routine '{name}' ({make_id})")
                     continue
+            # Guard: if script already contains a path separator (e.g. "custom/foo.py"),
+            # use it as-is. Only prepend "custom/" for bare filenames from plugin YAMLs.
+            script_rel = script if ("/" in script) else f"custom/{script}"
             if r.get("interval"):
-                schedule.every(int(r["interval"])).minutes.do(run_adw, name, f"custom/{script}", args)
+                schedule.every(int(r["interval"])).minutes.do(run_adw, name, script_rel, args)
             elif r.get("time"):
-                schedule.every().day.at(r["time"]).do(run_adw, name, f"custom/{script}", args)
+                schedule.every().day.at(r["time"]).do(run_adw, name, script_rel, args)
 
         for r in config.get("weekly", []) or []:
             if not r.get("enabled", True):
@@ -172,12 +175,13 @@ def _load_routines_from_yaml(schedule, config_path: Path, is_plugin: bool = Fals
                 if make_id in _disabled:
                     print(f"  [{source_label}] skipped disabled routine '{name}' ({make_id})")
                     continue
+            script_rel = script if ("/" in script) else f"custom/{script}"
             day = r.get("day", "friday").lower()
             time_str = r.get("time", "09:00")
             days = r.get("days", [day])
             for d in days:
                 getattr(schedule.every(), d, schedule.every().friday).at(time_str).do(
-                    run_adw, name, f"custom/{script}", args
+                    run_adw, name, script_rel, args
                 )
 
         global _monthly_routines

@@ -99,11 +99,19 @@ def _upsert_heartbeat_from_yaml(heartbeat_id: str) -> dict | None:
 # ── Step 1: Load identity ─────────────────────────────────────────────────────
 
 def step1_load_identity(agent: str) -> str:
-    """Read .claude/agents/{agent}.md and return persona text."""
+    """Read .claude/agents/{agent}.md and return persona text (frontmatter stripped)."""
     agent_file = AGENTS_DIR / f"{agent}.md"
     if not agent_file.exists():
         raise FileNotFoundError(f"Agent file not found: {agent_file}")
-    return agent_file.read_text(encoding="utf-8")
+    content = agent_file.read_text(encoding="utf-8")
+    # Strip YAML frontmatter (---...---) — it's metadata for EvoNexus, not context for Claude.
+    # Without stripping, the '---' prefix is passed as a positional arg to the claude CLI,
+    # which interprets it as an unknown option and aborts with returncode != 0.
+    if content.startswith("---"):
+        end = content.find("\n---", 3)
+        if end != -1:
+            content = content[end + 4:].lstrip("\n")
+    return content
 
 
 # ── Step 2: Check approvals (stub) ───────────────────────────────────────────
@@ -264,7 +272,11 @@ def step7_invoke_claude(
             output = stdout or ""
             if proc.returncode != 0:
                 status = "fail"
-                error = stderr[:2000] if stderr else f"exit code {proc.returncode}"
+                # Guard: Claude CLI writes error JSON to stdout, not stderr.
+                # Prefer stderr, fall back to stdout prefix, then generic code.
+                error = (stderr[:2000] if stderr
+                         else (f"exit code {proc.returncode} | stdout: {stdout[:1000]}" if stdout
+                               else f"exit code {proc.returncode}"))
         except subprocess.TimeoutExpired:
             # Hard kill the entire process group
             try:
@@ -374,6 +386,7 @@ def step9_release_checkout(task_id: str | None, run_id: str, conn):
 # Map heartbeat_id → Python module (relative to heartbeat_runner.py's directory)
 _SYSTEM_HEARTBEAT_SCRIPTS: dict[str, str] = {
     "summary-watcher": "summary_watcher",
+    "meta-watchdog-1h": "meta_watchdog",   # guard-rail R7: pure-Python watchdog
 }
 
 
