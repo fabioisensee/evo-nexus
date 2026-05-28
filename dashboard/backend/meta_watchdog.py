@@ -195,12 +195,16 @@ def _check_daily_routines() -> list[dict[str, Any]]:
 # ── Verificação de logs ADVBOX (heurística sem Django) ────────────────────────
 
 def _check_advbox_sync() -> list[dict[str, Any]]:
-    """Verifica freshness do sync ADVBOX via advbox_master.db meta tabela."""
-    alerts: list[dict[str, Any]] = []
-    db_path = Path("/home/fabioisensee/Projetos/Ativos/controller_li/advbox_master.db")
-    if not db_path.exists():
-        return alerts
+    """Verifica freshness do sync ADVBOX via docker exec no container apscheduler.
 
+    Usa docker exec para consultar o PostgreSQL de dentro do container, evitando
+    expor credenciais no ambiente EvoNexus. Fallback para SQLite legado se o
+    container não estiver disponível (advbox_master.db sunset em ADR-011/012).
+    """
+    import json
+    import subprocess
+
+    alerts: list[dict[str, Any]] = []
     thresholds = {
         "last_sync_tasks": 3,      # dias
         "last_sync_lawsuits": 3,
@@ -208,46 +212,86 @@ def _check_advbox_sync() -> list[dict[str, Any]]:
         "last_sync_movements": 7,
     }
 
-    try:
-        conn = sqlite3.connect(str(db_path), timeout=5)
-        rows = conn.execute("SELECT key, value FROM meta ORDER BY key").fetchall()
-        meta = {k: v for k, v in rows}
-        conn.close()
+    meta: dict[str, str] = {}
 
-        today = datetime.now().date()
-        for key, max_days in thresholds.items():
-            val = meta.get(key, "")
-            if not val:
+    # Caminho canônico: consultar PostgreSQL via docker exec no apscheduler
+    CONTAINER = "controller_li-apscheduler-1"
+    script = (
+        "from database.dal import _use_postgres, _pg_session; "
+        "from sqlalchemy import text; import json; "
+        "rows = []; "
+        "use_pg = _use_postgres(); "
+        "rows = [(r[0], r[1]) for r in _pg_session().__enter__().execute(text(\"SELECT key, value FROM meta WHERE key LIKE 'last_sync_%'\")).fetchall()] if use_pg else []; "
+        "print(json.dumps(dict(rows)))"
+    )
+    # Versão mais simples e robusta
+    script = """
+import json
+from database.dal import _use_postgres, _pg_session
+from sqlalchemy import text
+meta = {}
+if _use_postgres():
+    with _pg_session() as s:
+        rows = s.execute(text("SELECT key, value FROM meta WHERE key LIKE 'last_sync_%'")).fetchall()
+        meta = {r[0]: r[1] for r in rows}
+print(json.dumps(meta))
+"""
+    try:
+        result = subprocess.run(
+            ["docker", "exec", "-w", "/app", CONTAINER, "python", "-c", script],
+            capture_output=True, text=True, timeout=15,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            # Pegar a última linha (ignora logs de conexão)
+            last_line = [l for l in result.stdout.strip().splitlines() if l.strip().startswith("{")]
+            if last_line:
+                meta = json.loads(last_line[-1])
+    except Exception as exc:
+        # Fallback para SQLite legado
+        db_path = Path("/home/fabioisensee/Projetos/Ativos/controller_li/advbox_master.db")
+        if db_path.exists():
+            try:
+                conn = sqlite3.connect(str(db_path), timeout=5)
+                rows = conn.execute("SELECT key, value FROM meta ORDER BY key").fetchall()
+                meta = {k: v for k, v in rows}
+                conn.close()
+            except Exception:
+                pass
+        if not meta:
+            alerts.append({
+                "type": "error",
+                "id": "advbox-check",
+                "severity": "media",
+                "msg": f"Erro ao checar meta ADVBOX (docker exec e sqlite fallback): {exc}",
+            })
+            return alerts
+
+    today = datetime.now().date()
+    for key, max_days in thresholds.items():
+        val = meta.get(key, "")
+        if not val:
+            alerts.append({
+                "type": "advbox",
+                "id": key,
+                "severity": "alta",
+                "msg": f"ADVBOX sync `{key}` nunca registrado.",
+            })
+            continue
+        try:
+            last_date = datetime.fromisoformat(val[:10]).date()
+            gap_days = (today - last_date).days
+            if gap_days > max_days:
                 alerts.append({
                     "type": "advbox",
                     "id": key,
-                    "severity": "alta",
-                    "msg": f"ADVBOX sync `{key}` nunca registrado.",
+                    "severity": "critica" if gap_days > 14 else "alta",
+                    "msg": (
+                        f"ADVBOX `{key}` defasado há {gap_days} dias "
+                        f"(último: {last_date}, tolerância: {max_days}d)."
+                    ),
                 })
-                continue
-            try:
-                # Valor pode ser ISO datetime ou date
-                last_date = datetime.fromisoformat(val[:10]).date()
-                gap_days = (today - last_date).days
-                if gap_days > max_days:
-                    alerts.append({
-                        "type": "advbox",
-                        "id": key,
-                        "severity": "critica" if gap_days > 14 else "alta",
-                        "msg": (
-                            f"ADVBOX `{key}` defasado há {gap_days} dias "
-                            f"(último: {last_date}, tolerância: {max_days}d)."
-                        ),
-                    })
-            except ValueError:
-                pass
-    except Exception as exc:
-        alerts.append({
-            "type": "error",
-            "id": "advbox-check",
-            "severity": "media",
-            "msg": f"Erro ao checar advbox_master.db: {exc}",
-        })
+        except ValueError:
+            pass
 
     return alerts
 
