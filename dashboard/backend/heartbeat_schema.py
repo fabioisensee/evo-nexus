@@ -22,7 +22,7 @@ class HeartbeatConfig(BaseModel):
     id: Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$")]
     agent: Annotated[str, Field(min_length=1, max_length=100)]
     interval_seconds: Annotated[int, Field(ge=60)]
-    max_turns: Annotated[int, Field(ge=1, le=100)] = 10
+    max_turns: Annotated[int, Field(ge=0, le=100)] = 10
     timeout_seconds: Annotated[int, Field(ge=30, le=3600)] = 600
     lock_timeout_seconds: Annotated[int, Field(ge=60)] = 1800
     wake_triggers: Annotated[List[WakeTrigger], Field(min_length=1)]
