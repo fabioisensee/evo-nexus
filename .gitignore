@@ -6,6 +6,8 @@
 
 # ── Secrets & credentials ─────────────────
 .env
+.env.bak.*
+.env.*.tmp
 
 # Workspace — personal data, ignore everything except .gitkeep placeholders
 workspace/**
