@@ -1,0 +1,623 @@
+# =============================================================================
+# li_pagador_vs_cliente.yaml
+# Ledger: mapeamento PAGADOR (extrato Bradesco) → CLIENTE real (AdvBox)
+# =============================================================================
+#
+# PROPÓSITO
+# ---------
+# Este arquivo é uma CAMADA DE DICA para o harness de conciliação. Ele
+# registra decisões já tomadas pelo Fabio sobre pagadores cujo nome no
+# extrato difere do cliente cadastrado no AdvBox — evitando que o mesmo
+# caso seja re-perguntado em ciclos futuros.
+#
+# GARANTIAS E LIMITES
+# -------------------
+# - É EDITÁVEL À MÃO: qualquer editor de texto com indentação YAML.
+# - É AUDITÁVEL: este arquivo vive no git; toda alteração tem data/autor.
+# - É CAMADA DE DICA, NUNCA VERDADE DE STATUS:
+#   O status real de pagamento (date_payment, paid) SEMPRE deve ser
+#   reconferido ao vivo no AdvBox antes de qualquer lançamento ou relatório.
+#   (gate obrigatório: .claude/rules/report-audit.md)
+# - Não substitui a skill `fin-li-conciliacao-mensal` nem o
+#   `fin-li-encontro-contas-membro`. É consultado ANTES do harness decidir
+#   se um pagador é desconhecido.
+#
+# SCHEMA DOS REGISTROS
+# --------------------
+# chave_pagador:          # nome normalizado (uppercase, sem acento) + CPF/CNPJ quando houver
+#   nome_extrato:         # string(s) como aparece no extrato Bradesco (pode ser lista)
+#   cpf_cnpj:            # CPF ou CNPJ do pagador quando conhecido (null se não souber)
+#   cliente_real:         # nome do cliente no AdvBox
+#   customers_id:         # ID do customer no AdvBox (null se não souber)
+#   lawsuit_id:           # ID do processo no AdvBox (null ou lista se multi-processo)
+#   tipo_relacao:         # "pagador_por_cliente" | "pagador_agregado" | "intragrupo" | "parceiro_externo" | "acordo_parte_contraria"
+#   sentido:              # "credito" | "debito" | "ambos"
+#   origem:               # "seed-memoria" | "decisao-fabio-AAAA-MM-DD" | "historico-advbox"
+#   data_decisao:         # data em que a decisão foi tomada (AAAA-MM-DD)
+#   confianca:            # "alta" | "media" | "baixa"
+#   observacao:           # texto livre — contexto, pendências, alertas
+#
+# CAMPOS OBRIGATÓRIOS: chave_pagador, nome_extrato, cliente_real, tipo_relacao,
+#                      sentido, origem, data_decisao, confianca
+#
+# MANUTENÇÃO
+# ----------
+# - Adicionar novo registro: copiar um bloco existente, ajustar campos.
+# - Chave: NOME_NORMALIZADO ou NOME_NORMALIZADO_CPF14 (sem pontos/traços).
+# - Rodar lint: python .claude/skills/fin-li-conciliacao-mensal/scripts/li_ledger.py
+# - Antes de marcar confianca: alta → confirmar com Fabio ou via extrato real.
+#
+# Versão inicial gerada por flux-finance em 13/06/2026.
+# =============================================================================
+
+versao: "1.0"
+gerado_em: "2026-06-13"
+gerado_por: "flux-finance (seed-memoria)"
+
+registros:
+
+  # ---------------------------------------------------------------------------
+  # CRÉDITOS: pagadores que pagam por clientes do escritório
+  # ---------------------------------------------------------------------------
+
+  THIAGO_CERQUEIRA_SANTOS:
+    nome_extrato:
+      - "THIAGO CERQUEIRA SANTOS"
+      - "PIX REM: THIAGO CERQUEIRA"
+    cpf_cnpj: null
+    cliente_real: "SMC Santos Comercial"
+    customers_id: null
+    lawsuit_id:
+      - 10821370   # proc 0000798-19 (SMC — caso principal)
+      - 9054972    # proc 0000139-46
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 1.000/parcela (honorários iniciais parcelados)"
+    origem: "decisao-fabio-2026-06-13"
+    data_decisao: "2026-06-13"
+    confianca: "alta"
+    observacao: |
+      RESOLVIDO — Decisão Fabio em 13/06/2026.
+      Todos os depósitos de Thiago Cerqueira Santos são HONORÁRIOS INICIAIS PARCELADOS do SMC
+      (law 10821370). NÃO são honorários mensais e NÃO são matéria nova.
+      3 depósitos em 2026 todos pertencem ao SMC:
+      - 13/01 → SMC law 10821370 "1/4" — CONFIRMADO.
+      - 18/02 (pagador SUELY) → SMC 2/4 — ver registro SUELY_MARIA_CERQUEIRA_SANTOS.
+      - 06/04 → SMC 3/4 — originalmente lançado no genérico 8002273, pertence ao SMC.
+      Como são parcelas de honorários iniciais, a parceria (Priscila/Laísla) é devida
+      conforme o RECEBIMENTO de cada parcela — não fazer lançamentos sem instrução explícita.
+      Relatório de origem: workspace/finance/li/[C]relatorio-thiago-cerqueira-smc-2026-06-05.md
+
+  SUELY_MARIA_CERQUEIRA_SANTOS:
+    nome_extrato:
+      - "SUELY MARIA CERQUEIRA SANTOS"
+      - "PIX REM: SUELY CERQUEIRA"
+    cpf_cnpj: null
+    cliente_real: "SMC Santos Comercial"
+    customers_id: null
+    lawsuit_id:
+      - 10821370   # SMC — CONFIRMADO por decisão Fabio 13/06/2026
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 1.000 (depósito de 18/02/2026 — parcela 2/4 honorários iniciais SMC)"
+    origem: "decisao-fabio-2026-06-13"
+    data_decisao: "2026-06-13"
+    confianca: "alta"
+    observacao: |
+      RESOLVIDO — Decisão Fabio em 13/06/2026.
+      Suely Maria Cerqueira Santos é familiar de Thiago Cerqueira Santos (mesmo sobrenome).
+      O depósito de 18/02/2026 (R$ 1.000) é a PARCELA 2/4 dos honorários iniciais parcelados
+      do SMC (law 10821370). NÃO são honorários mensais e NÃO são matéria nova.
+      Anteriormente parqueado na Elaine Patrícia (law 10531320) por falta de identificação
+      na época — esse parqueamento está INCORRETO conforme decisão do Fabio.
+      Como é parcela de honorários iniciais, a parceria (Priscila/Laísla) é devida
+      conforme o RECEBIMENTO desta parcela — não fazer lançamentos sem instrução explícita.
+
+  ADRIANA_LITIERI_BRENTZ:
+    nome_extrato:
+      - "ADRIANA LITIERI BRENTZ"
+      - "PIX REM: ADRIANA LITIERI"
+    cpf_cnpj: null
+    cliente_real: "Claudio Sergio Afonso Silva"
+    customers_id: 15371844
+    lawsuit_id: 14763722   # proc 1045172-63.2026.4.01.3300
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 1.621,00"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-05"
+    confianca: "alta"
+    observacao: |
+      Confirmado em 05/06/2026. Adriana é familiar/representante do cliente Claudio Sergio.
+      Receita R$ 1.621 → base líq R$ 1.455,66 (−10,2%).
+      Parcerias: Anna Luiza 15% = R$ 218,35 (#15413300) + Thiago Brentz 30% = R$ 436,70 (#15413303).
+      Categoria AdvBox: HONORÁRIOS INICIAIS (1).
+
+  MOISES_BOMFIM_DA_SILVA:
+    nome_extrato:
+      - "MOISÉS BOMFIM DA SILVA"
+      - "MOISES BOMFIM DA SILVA"
+      - "PIX REM: MOISES BOMFIM"
+    cpf_cnpj: null
+    cliente_real: "Kalua"
+    customers_id: 14742251
+    lawsuit_id: 14105902   # tipo INDENIZAÇÃO/CONSUMIDOR
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 405,25/parcela (4× total)"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-05"
+    confianca: "alta"
+    observacao: |
+      Confirmado em 05/06/2026. Moisés paga pró-labore pelo cliente Kalua.
+      Contrato: 1 salário-mínimo em 4 parcelas de R$ 405,25. 1ª caiu 26/05/2026.
+      Notes: "30% Geian / 15% Anna". Responsável: Geian Silva.
+      Por parcela: Geian 30% = R$ 109,17, Anna 15% = R$ 54,59 (base líq = R$ 363,91).
+      Faltam 3 parcelas (2ª, 3ª, 4ª) — cada uma gera essas duas parcerias.
+
+  ANTONIO_CARLOS_DE_FARIA:
+    nome_extrato:
+      - "ANTONIO CARLOS DE FARIA"
+      - "ANTÔNIO CARLOS DE FARIA"
+      - "PIX DES: ANTONIO CARLOS"   # saída — repasse ao parceiro externo
+    cpf_cnpj: null
+    cliente_real: "Fundação ADM"
+    customers_id: null
+    lawsuit_id: 12846661   # proc 8032932-76.2026.8.05.0001, TRIBUTÁRIO vs Mun. Salvador
+    tipo_relacao: "parceiro_externo"
+    sentido: "debito"
+    valor_tipico: "~35% da receita bruta (R$ 5.388,00 em 01/06 sobre R$ 15.000)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Parceiro externo descoberto retroativamente em MAI/2026.
+      Percentual: ~35,2% bruto (R$ 21.120 sobre R$ 60.000 totais, 3 pagamentos).
+      Cálculo: saída PIX no mesmo dia que entrada (01/06: +15.000 entrada / −5.388 saída Antônio).
+      Parcerias internas Thiago Brentz 5% + Wesley 5% (sobre base após Antônio + imposto).
+      NÃO retroagir meses anteriores (FEV+MAR ficam como estão).
+
+  CONDOMINIO_RESERVA_BUSCAVILLE:
+    nome_extrato:
+      - "CONDOMÍNIO RESERVA BUSCAVILLE"
+      - "CONDOMINIO RESERVA BUSCAVILLE"
+      - "TED REM: CONDOMINIO RESERVA"
+    cpf_cnpj: null
+    cliente_real: "Buscaville"
+    customers_id: null
+    lawsuit_id: 8156567
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 11.730,75 ou R$ 3.242,00 (visto em histórico)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-31"
+    confianca: "alta"
+    observacao: |
+      Condomínio paga por cliente Buscaville. Notes do processo: Anna Luiza 10% (inferido
+      do cost_center nos lançamentos históricos — notes do AdvBox vazias).
+      Confirmado na apuração MAI/2026: Anna Luiza R$ 291,13 sobre receita de BuscaVille.
+
+  CONDOMINIO_MARLIM_AZUL:
+    nome_extrato:
+      - "CONDOMÍNIO MARLIM AZUL"
+      - "CONDOMINIO MARLIM AZUL"
+      - "PIX REM: CONDOMINIO MARLIM"
+    cpf_cnpj: null
+    cliente_real: "Marlim Azul"
+    customers_id: null
+    lawsuit_id: 10929295
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 1.200/mês (recorrente via Asaas)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-31"
+    confianca: "alta"
+    observacao: |
+      Honorário mensal via Asaas. Parceria Anna Luiza 20% sobre líquido
+      (R$ 1.200 × 0,898 = R$ 215,52/mês).
+      Retroativo mudança 10%→20%: R$ 646,56 (jan integral + fev–mai complemento) — PAGO.
+      Próximo ciclo de Anna Luiza (jun/2026) já antecipado (ver apuração MAI/2026).
+
+  HUBNEXXO_CONSULTORIA:
+    nome_extrato:
+      - "HUBNEXXO CONSULTORIA"
+      - "PIX REM: HUBNEXXO CONSULTORIA"
+    cpf_cnpj: null
+    cliente_real: "NEXXO CONSULTORIA EMPRESARIAL"
+    customers_id: null
+    lawsuit_id: 8191260
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 2.000/mês (recorrente, ~dia 08)"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-11"
+    confianca: "alta"
+    observacao: |
+      Razão social HUBNEXXO paga por cliente NEXXO/Hubnexxo no AdvBox.
+      Séries conciliadas: #10806100 (mai) e #10806101 (jun) — conciliado 11/06/2026.
+      Categoria: HONORÁRIOS MENSAIS (48138).
+      Histórico: 2 meses vencidos antes de 06/2026 (recuperação em andamento).
+
+  APICE_CONSULTORIA:
+    nome_extrato:
+      - "APICE CONSULTORIA E C"
+      - "PIX REM: APICE CONSULTORIA"
+    cpf_cnpj: null
+    cliente_real: "Mariah de Toledo Fiais"
+    customers_id: 10475994
+    lawsuit_id: 10995704   # proc 4013261-11.2025.8.26.0576
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 1.100/parcela (5× total, pró-labore)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Ápice Consultoria paga pró-labore pelo cliente Mariah de Toledo Fiais.
+      Contrato: R$ 5.500 em 5 parcelas de R$ 1.100 (início 25/02/2026).
+      Categoria: HONORÁRIOS INICIAIS (1). Responsável: Victoria Cortial.
+      Parcerias: Laísla 12,5% + Victoria 12,5% = R$ 123,47 cada/parcela
+      (base R$ 987,80 = 1.100 − 10,2%).
+      ALERTA: verificar parcelas em atraso (nenhum crédito registrado em mai/2026).
+
+  BTIA_NEGOCIOS:
+    nome_extrato:
+      - "B T I A NEGOCIOS LTDA"
+      - "B T I A NEGOCIOS"
+      - "PIX REM: B T I A"
+      - "BTIA"
+    cpf_cnpj: null
+    cliente_real: "Erlan Bezerra"
+    customers_id: 8438728
+    lawsuit_id: 8245456
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 7.000/mês (honorários mensais)"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-04"
+    confianca: "alta"
+    observacao: |
+      BTIA, Columinho e Erlan Bezerra são 3 pagadores do MESMO processo/cliente.
+      Cliente real: Erlan Bezerra (8438728), lawsuit 8245456.
+      Categoria: HONORÁRIOS CONSULTORIAS (5). SEM parceria (5+ anos histórico, zero
+      "HONORÁRIOS DE PARCEIROS" neste processo). Desc. sugerida: "CONTRATO - BTIA - REF ERLAN BEZERRA".
+      Recorrente: visto mai + jun/2026.
+
+  COLUMINHO:
+    nome_extrato:
+      - "COLUMINHO"
+      - "COLUMINHO L"
+      - "PIX REM: COLUMINHO"
+    cpf_cnpj: null
+    cliente_real: "Erlan Bezerra"
+    customers_id: 8438728
+    lawsuit_id: 8245456
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 7.000/mês"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-04"
+    confianca: "alta"
+    observacao: |
+      Ver BTIA_NEGOCIOS — mesmo processo/cliente (Erlan Bezerra 8245456).
+      Os 3 pagadores (BTIA, Columinho, Erlan direto) pagam juntos R$ 21.000/mês.
+      SEM parceria neste processo. Cat: HONORÁRIOS CONSULTORIAS (5).
+
+  ERLAN_BEZERRA:
+    nome_extrato:
+      - "ERLAN BEZERRA"
+      - "PIX REM: ERLAN BEZERRA"
+    cpf_cnpj: null
+    cliente_real: "Erlan Bezerra"
+    customers_id: 8438728
+    lawsuit_id: 8245456
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 10.000/mês (mai/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-04"
+    confianca: "alta"
+    observacao: |
+      Erlan também paga diretamente (além de BTIA e Columinho). Mesmo caso.
+      Ver BTIA_NEGOCIOS para contexto completo.
+
+  REINALDO_S_SANTOS:
+    nome_extrato:
+      - "REINALDO S SANTOS"
+      - "PIX REM: REINALDO S SANTOS"
+    cpf_cnpj: null
+    cliente_real: "Vera Lucia dos Santos"
+    customers_id: 8642095
+    lawsuit_id: 7910233   # proc 0000016-70.2019.5.05.0018
+    tipo_relacao: "acordo_parte_contraria"
+    sentido: "credito"
+    valor_tipico: "Variável (partes do acordo R$ 13.000)"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-13"
+    confianca: "alta"
+    observacao: |
+      Reinaldo Santos é a PARTE CONTRÁRIA que paga o acordo da cliente Vera Lucia.
+      Categoria: ACORDO (54118) vinculado ao lawsuit 7910233 / cliente Vera Lucia.
+      Acordo total R$ 13.000: 70% (R$ 9.100) repassa à cliente; 30% honorários ficam.
+      Parceria Priscila: R$ 500 fixo (valor definido nas notes — não é %).
+      Responsável: Laísla Sapucaia.
+
+  POLI_ENGENHARIA:
+    nome_extrato:
+      - "POLI ENGENHARIA LTDA"
+      - "PIX REM: POLI ENGENHARIA LTDA"
+    cpf_cnpj: null
+    cliente_real: "Airton / Poli Engenharia (acordo trabalhista)"
+    customers_id: null
+    lawsuit_id: 11408176   # proc 0001195-75.2025.5.05.0132
+    tipo_relacao: "pagador_por_cliente"
+    sentido: "credito"
+    valor_tipico: "R$ 2.000/parcela (3× total: abr, mai, jun/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Acordo trabalhista. Poli Engenharia é a parte contrária pagadora.
+      3 parcelas R$ 2.000 (10/04, 11/05, 10/06/2026). Repasse 70% ao cliente Airton.
+      Parcerias: Priscila 30% + Luiz 10% (base R$ 538,80/parcela → R$ 161,64 + R$ 53,88).
+      ALERTA: repasse de mai foi "2ª parc + ANTECIPAÇÃO" R$ 2.800 — não duplicar repasse da 3ª.
+      Categoria: ACORDO (54118). Responsável: Priscila Bastos.
+
+  VALDEILSON_MIGUEL_DOS_SANTOS:
+    nome_extrato:
+      - "VALDEILSON MIGUEL DOS SANTOS"
+      - "PIX REM: VALDEILSON MIGUEL"
+    cpf_cnpj: null
+    cliente_real: "Luciana Oliveira Nunes"
+    customers_id: null
+    lawsuit_id:
+      - 7909958   # NEXUS-00551
+      - 7909959   # NEXUS-00537
+    tipo_relacao: "acordo_parte_contraria"
+    sentido: "credito"
+    valor_tipico: "R$ 2.900 (15/04/2026), R$ 2.679,06 (15/05/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Valdeilson é a parte contrária condenada (ADVBOX origin=PARTE CONTRÁRIA, ID 14720144).
+      Pagamentos = repasse ao cliente Luciana Oliveira Nunes.
+      Confirmado via notes do processo (15/04/2026 +R$ 2.900 = repasse Luciana).
+      Categoria: REPASSE PARA O CLIENTE (48561).
+
+  # ---------------------------------------------------------------------------
+  # SAÍDAS: pagamentos a parceiros externos (débitos)
+  # ---------------------------------------------------------------------------
+
+  TRANSLIDER_SERVICOS:
+    nome_extrato:
+      - "TRANSLIDER SERVIÇOS"
+      - "TRANSLIDER SERVICOS"
+      - "TED DES: TRANSLIDER"
+      - "REF TED-TRANSF ELET DISPON"   # descrição truncada com nº processo
+    cpf_cnpj: null
+    cliente_real: "Lubricom Transportes"
+    customers_id: null
+    lawsuit_id: null   # proc 0046632-20.2017.5.05.0002 — não recuperado como lawsuit_id
+    tipo_relacao: "parceiro_externo"
+    sentido: "debito"
+    valor_tipico: "R$ 397,54"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-09"
+    confianca: "media"
+    observacao: |
+      Lançado como #14775296 "REF TED-TRANSF ELET DISPON ...4663220175050002"
+      (usa o nº CNJ do processo, não o nome). Harness não casa por nome — casar por
+      valor + número de processo no description.
+      Caso LUBRICOM TRANSPORTES proc 0046632-20.2017.5.05.0002 (NEXUS-00880).
+      Confiança média: match via nº processo no description, não via nome.
+
+  INGO_QUEIROZ_CAYRES:
+    nome_extrato:
+      - "INGO QUEIROZ CAYRES"
+      - "PIX DES: INGO QUEIROZ"
+    cpf_cnpj: null   # CPF ***778.295-** (parcial, Santander ag 1765 cc 0000001001198-5)
+    cliente_real: "Múltiplos processos (associado Silas)"
+    customers_id: null
+    lawsuit_id: null   # múltiplos — depende do caso
+    tipo_relacao: "parceiro_externo"
+    sentido: "debito"
+    valor_tipico: "4 pagamentos 2025-2026, total R$ 10.550 (ex.: R$ 4.250 em abr/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Advogado parceiro externo. Confirmado Fabio em 05/05/2026 via comprovante PIX
+      (E60746948202604071415C3646Nh8tI4). Descritivo ABR/2026 menciona "Silas" — associado
+      a parcerias do sócio Silas Lopes.
+      Categoria: HONORÁRIOS DE PARCEIROS (34) ou HONORÁRIOS DE ADVOGADOS ASSOCIADOS (33).
+      Lawsuit: determinar caso a caso (verificar lançamentos ADVBOX do mesmo dia).
+
+  PEDRO_VITOR_COSTA_SAN:
+    nome_extrato:
+      - "PEDRO VITOR COSTA SAN"
+      - "PEDRO VITOR COSTA SANTOS"
+      - "PIX DES: PEDRO VITOR COSTA"
+    cpf_cnpj: null
+    cliente_real: "Rebouças Advocacia (escritório parceiro)"
+    customers_id: null
+    lawsuit_id: null   # múltiplos — 1 PIX agregado = N processos
+    tipo_relacao: "parceiro_externo"
+    sentido: "debito"
+    valor_tipico: "R$ 15.000 agregado (ex.: R$ 13.500 UROLIFE + R$ 1.500 NATIVIDADE em 04/04/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Pedro Vitor é sócio/representante da Rebouças Advocacia (50% PARCERIA).
+      ATENÇÃO: 1 PIX agregado pode cobrir N lançamentos ADVBOX (1 por processo).
+      Matching 1-pra-1 por valor FALHA — usar matching agregado: somar ADVBOX do dia pelo
+      nome parceiro até bater com o PIX total.
+      Lawsuits verificados: UROLIFE (adv 13964575, law 8089633) + NATIVIDADE (adv 13964695, law 13934459).
+      Confirmado Fabio em 05/05/2026.
+      Categoria: HONORÁRIOS DE PARCEIROS (34).
+
+  # ---------------------------------------------------------------------------
+  # MOVIMENTAÇÕES INTERNAS / INTRAGRUPO
+  # ---------------------------------------------------------------------------
+
+  ANDRE_ISENSEE_DE_SOUZA:
+    nome_extrato:
+      - "ANDRE ISENSEE DE SOUZA"
+      - "ANDRÉ ISENSEE DE SOUZA"
+      - "PIX DES: ANDRE ISENSEE"
+    cpf_cnpj: null
+    cliente_real: "INTERNO — retirada sócio André"
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "intragrupo"
+    sentido: "debito"
+    valor_tipico: "Variável (154 retiradas totalizando R$ 444.217,57 em 2025-2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Categoria: RETIRADA SÓCIO - ANDRÉ (54047). Cost center: ANDRÉ ISENSEE (48866).
+      Neutralizar — não é despesa operacional, não entra no DRE de custo.
+      Bucket: M (movimentação interna).
+
+  ANA_LUIZA_TRIPODI_DE_FARIA:
+    nome_extrato:
+      - "ANA LUIZA TRIPODI DE FARIA"
+      - "PIX DES: ANA LUIZA TRIPODI"
+    cpf_cnpj: null
+    cliente_real: "INTERNO — retirada sócio Silas (via esposa)"
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "intragrupo"
+    sentido: "debito"
+    valor_tipico: "Variável"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Ana Luiza Tripodi é esposa de Silas Lopes (sócio). Repasse via conta dela.
+      Categoria: RETIRADA SÓCIO - SILAS (54048). Cost center: SILAS LOPES (48865).
+      Neutralizar — movimentação interna (bucket M).
+
+  SILAS_LOPES:
+    nome_extrato:
+      - "SILAS LOPES"
+      - "SILAS MARCOS DE SANTANA LOPES"
+      - "PIX DES: SILAS LOPES"
+    cpf_cnpj: null
+    cliente_real: "INTERNO — retirada sócio Silas"
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "intragrupo"
+    sentido: "debito"
+    valor_tipico: "Variável (25 retiradas totalizando R$ 235.865,41 em 2025-2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "alta"
+    observacao: |
+      Categoria: RETIRADA SÓCIO - SILAS (54048). Cost center: SILAS LOPES (48865).
+      Neutralizar — movimentação interna (bucket M).
+
+  LOPES_E_ISENSEE_ADVOG:
+    nome_extrato:
+      - "LOPES E ISENSEE ADVOG"
+      - "LOPES E ISENSEE"
+      - "PIX REM: LOPES E ISENSEE"
+    cpf_cnpj: null
+    cliente_real: "INTERNO — conta do próprio escritório (intragrupo)"
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "intragrupo"
+    sentido: "credito"
+    valor_tipico: "Variável (ex.: R$ 14.500 em 05/06/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-06-10"
+    confianca: "alta"
+    observacao: |
+      Decisão Fabio 10/06/2026: lançar como income cat 7577 TRANSFERÊNCIA ENTRE CONTAS.
+      Não é receita de cliente. Fica fora do DRE de honorários. Lançamento: #15527707.
+      Bucket: M (movimentação interna).
+
+  # ---------------------------------------------------------------------------
+  # REGISTROS COM CONFIANÇA BAIXA / PENDENTES DE DECISÃO
+  # ---------------------------------------------------------------------------
+
+  GILEADE_CONSULTORIA:
+    nome_extrato:
+      - "GILEADE CONSULTORIA E"
+      - "GILEADE CONSULTORIA"
+      - "PIX DES: GILEADE CONSULTORIA"
+    cpf_cnpj: null
+    cliente_real: null
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "parceiro_externo"   # hipótese — confirmar
+    sentido: "debito"
+    valor_tipico: "R$ 8.610 (28/04/2026)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "baixa"
+    observacao: |
+      PENDENTE DECISÃO FABIO.
+      PJ identificada em abr/2026 com R$ −8.610. Zero cadastro no AdvBox.
+      Valor não-redondo sugere NF/contrato. Hipótese: parceiro externo ou repasse de alvará.
+      Confirmar CNPJ e natureza do pagamento com Silas ou Fabio.
+
+  CLAUDIO_DE_OLIVEIRA:
+    nome_extrato:
+      - "CLAUDIO DE OLIVEIRA"
+      - "PIX DES: CLAUDIO DE OLIVEIRA"
+    cpf_cnpj: null
+    cliente_real: null
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "pagador_por_cliente"   # hipótese — repasse ou cliente
+    sentido: "ambos"
+    valor_tipico: "2 PIX no mesmo dia (R$ 11k + R$ 1.5k) em abr/2026"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "baixa"
+    observacao: |
+      PENDENTE DECISÃO FABIO.
+      2 PIX no mesmo dia em valores distintos. Pode ser: repasse de cliente, parceiro
+      ou crédito novo. Sem correspondente claro no AdvBox.
+
+  ALEXANDRO_SANTOS_AZEV:
+    nome_extrato:
+      - "ALEXANDRO SANTOS AZEV"
+      - "PIX REM: ALEXANDRO SANTOS"
+    cpf_cnpj: null
+    cliente_real: null
+    customers_id: null
+    lawsuit_id: null
+    tipo_relacao: "pagador_por_cliente"   # hipótese
+    sentido: "credito"
+    valor_tipico: "2 PIX no mesmo dia (R$ 8.500 + R$ 2.868,85) em abr/2026"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "baixa"
+    observacao: |
+      PENDENTE DECISÃO FABIO.
+      Hipótese: honorários iniciais parcelados de cliente novo.
+      Identificar cliente/processo no AdvBox antes de lançar.
+
+  BERNARDI_E_SCHNAPP:
+    nome_extrato:
+      - "BERNARDI E SCHNAPP"
+      - "TED REM: BERNARDI E SCHNAPP"
+    cpf_cnpj: null
+    cliente_real: "Ana Claudia Fernandes (hipótese — confirmado advbox #14720144)"
+    customers_id: null
+    lawsuit_id: 10535465   # alvará R$ 12.300 em 17/04/2026
+    tipo_relacao: "acordo_parte_contraria"
+    sentido: "credito"
+    valor_tipico: "R$ 12.300 (17/04/2026 — TED)"
+    origem: "seed-memoria"
+    data_decisao: "2026-05-05"
+    confianca: "media"
+    observacao: |
+      Confirmado em auditoria ABR/2026: TED Bernardi = alvará do processo Ana Claudia.
+      Parte contrária pagadora. Receita R$ 12.300, repasse cliente R$ 8.610.
+      Base líquida R$ 3.313,62. Parcerias: Priscila 20% = R$ 662,72 + Edmilson 5% = R$ 165,68.
+      Confiança média (não confirmado diretamente com Fabio, inferido por auditoria).
