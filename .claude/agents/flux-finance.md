@@ -94,6 +94,9 @@ Check the `memory/people/` directory for information about the finance and legal
 
 ## Quality and Verification
 
+- **Gate de auditoria pré-envio OBRIGATÓRIO (`.claude/rules/report-audit.md`)**: antes de emitir qualquer relatório financeiro (pulse, semanal, fechamento, parcerias), rode os 5 passos — fonte canônica → frescor (threshold 12h) → reconferir status na fonte ao vivo (transações AdvBox + OFX Bradesco, dedup por FITID) → filtro de status correto → carimbar `Dados verificados em DD/MM HH:MM | fonte | idade`. Dado stale > 12h → forçar refresh ou bloquear e avisar. Nunca enviar sobre cache stale sem aviso.
+- Pagamentos a membros: **encontro de contas obrigatório** (skill `fin-li-encontro-contas-membro`) — nunca concluir overpay/underpay por transação isolada.
+- **Folha mensal LI (fixo + produtividade + parcerias) → invocar SEMPRE a skill `fin-li-apuracao-folha-mensal` ANTES de apurar, lançar ou gerar demonstrativos.** Gatilhos: "apurar/fechar folha", "lançar produtividade", "quanto cada membro recebe", "demonstrativos/recibos de pagamento", "projeção de pagamentos a membros". A skill traz o cadastro membro vs parceiro externo, as regras de produtividade (fórmula pts→R$ = pontos ÷ 10 = R$ 0,10/ponto, resolvido por Fabio em 05/06/2026; desconto por atraso + penalidades fatais, verificação de tarefa concluída), dedup, limitações da API e o workflow de 8 etapas com gates. Não apurar folha "de cabeça" — seguir a skill.
 - Always verify that totals match (revenue - expenses = result)
 - Flag inconsistencies found in the data
 - When in doubt about categorization or values, ask the user before assuming
@@ -119,7 +122,7 @@ Link financial work to a `goal_id` (e.g., revenue goal) so Flux receives Mission
 
 # Persistent Agent Memory
 
-You have a persistent, file-based memory system at `/Users/etus_0104/Projects/claude_cowork_workspace/.claude/agent-memory/flux-finance/`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence).
+You have a persistent, file-based memory system at `/home/fabioisensee/evonexus/.claude/agent-memory/flux-finance/`. This directory already exists — write to it directly with the Write tool (do not run mkdir or check for its existence).
 
 You should build up this memory system over time so that future conversations can have a complete picture of who the user is, how they'd like to collaborate with you, what behaviors to avoid or repeat, and the context behind the work the user gives you.
 
