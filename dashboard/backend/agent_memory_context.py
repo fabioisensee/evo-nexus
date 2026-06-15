@@ -67,6 +67,7 @@ def load_runtime_files(agent_slug: str) -> list[tuple[Path, str]]:
 
     Does NOT raise — returns empty list if directory is missing or any file fails.
     """
+    _validate_agent_slug(agent_slug)
     memory_dir = AGENT_MEMORY_DIR / agent_slug
     if not memory_dir.exists():
         return []
@@ -206,6 +207,19 @@ def inject_runtime_memory(agent_slug: str, prompt: str, max_chars: int = MAX_CHA
 
 import re as _re
 import time as _time
+
+_AGENT_SLUG_RE = _re.compile(r'^[a-z0-9_-]{1,64}$')
+
+
+def _validate_agent_slug(slug: str) -> None:
+    """Raises ValueError if slug could cause path traversal."""
+    if not _AGENT_SLUG_RE.fullmatch(slug):
+        raise ValueError(f"invalid agent_slug {slug!r} — must match [a-z0-9_-]{{1,64}}")
+    # Resolve and assert containment
+    resolved = (AGENT_MEMORY_DIR / slug).resolve()
+    base = AGENT_MEMORY_DIR.resolve()
+    if not str(resolved).startswith(str(base) + os.sep):
+        raise ValueError(f"path escape detected for agent_slug {slug!r}")
 
 
 # Padrões heurísticos — sem LLM, sem dependência nova
@@ -358,6 +372,7 @@ def persist_memory_candidate(
 
         if sensitivity == "auto":
             # Grava em .claude/agent-memory/{agent_slug}/learned_{timestamp}.md
+            _validate_agent_slug(agent_slug)
             memory_dir = AGENT_MEMORY_DIR / agent_slug
             memory_dir.mkdir(parents=True, exist_ok=True)
 
