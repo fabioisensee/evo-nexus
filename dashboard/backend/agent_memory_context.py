@@ -192,3 +192,209 @@ def inject_runtime_memory(agent_slug: str, prompt: str, max_chars: int = MAX_CHA
     """
     enriched, _ = inject_into_prompt(agent_slug, prompt, max_chars=max_chars)
     return enriched
+
+
+# ---------------------------------------------------------------------------
+# Loop de auto-aprendizado — Item 3.3 do Plano Hermes
+# ---------------------------------------------------------------------------
+# Governança decidida pelo Fabio (14/06/2026):
+#   - Baixo risco (preferências, estilo, atalhos) → persiste autonomamente
+#   - Sensível (dinheiro, pessoas, regras de negócio) → retorna needs_confirmation=True
+#   - Painel colegiado (becos sem saída) → Fase 4, fora deste escopo
+#   - Ledger YAML → NUNCA escrito diretamente aqui; só retorna payload p/ upsert_resolution
+# ---------------------------------------------------------------------------
+
+import re as _re
+import time as _time
+
+
+# Padrões heurísticos — sem LLM, sem dependência nova
+_MONETARY_PAT = _re.compile(
+    r"(R\$|BRL|%|reais|salário|honorário|honorarios|pagamento|valor|parcela"
+    r"|desconto|acréscimo|acrescimo|repasse|comissão|comissao)",
+    _re.IGNORECASE,
+)
+_PERSON_FINANCIAL_PAT = _re.compile(
+    r"(Dr\.|Dra\.|advogad|sócio|socio|membro|parceiro)\s+\w+.{0,60}"
+    r"(pagar|receber|dever|deve|cobrar|transferir|repasse|pagamento)",
+    _re.IGNORECASE | _re.DOTALL,
+)
+_BUSINESS_RULE_PAT = _re.compile(
+    r"\b(sempre|nunca|regra|obrigatório|obrigatorio|proibido|não pode|nao pode"
+    r"|deve ser|devem ser|política|politica)\b",
+    _re.IGNORECASE,
+)
+_PREFERENCE_PAT = _re.compile(
+    r"\b(prefiro|prefere|gosta|odeio|adora|costume|atalho|formato|estilo"
+    r"|padrão|padrao|linguagem|tom|resposta curta|resposta longa"
+    r"|não use|nao use|use sempre|sempre use)\b",
+    _re.IGNORECASE,
+)
+
+
+def classify_memory_candidate(content: str, context: str = "") -> dict:
+    """Classifica se algo vale ser persistido e em que nível de confirmação.
+
+    Heurísticas puras (sem LLM). Ordem de prioridade: skip > confirm > auto.
+
+    Retorna:
+        {
+            "durable":     bool,
+            "sensitivity": "auto" | "confirm" | "skip",
+            "reason":      str,
+            "target":      "memory" | "ledger",
+        }
+
+    Fallback obrigatório: qualquer Exception → {"durable": False, "sensitivity": "skip", ...}
+    """
+    try:
+        combined = (content + " " + context).strip()
+
+        # --- skip: conteúdo vazio ou efêmero ---
+        if len(content.strip()) < 50:
+            return {
+                "durable": False,
+                "sensitivity": "skip",
+                "reason": "conteúdo muito curto (<50 chars) — provavelmente efêmero",
+                "target": "memory",
+            }
+
+        # --- confirm: sensível financeiro ---
+        if _MONETARY_PAT.search(combined):
+            return {
+                "durable": True,
+                "sensitivity": "confirm",
+                "reason": "contém indicador monetário (R$, %, honorário, pagamento...)",
+                "target": "ledger",
+            }
+
+        # --- confirm: pessoa + ação financeira ---
+        if _PERSON_FINANCIAL_PAT.search(combined):
+            return {
+                "durable": True,
+                "sensitivity": "confirm",
+                "reason": "contém nome de pessoa + ação financeira",
+                "target": "ledger",
+            }
+
+        # --- auto: preferência de estilo / workflow ---
+        # Verificado ANTES de regras de negócio para que "Prefiro sempre que..."
+        # não seja promovido a confirm só por conter "sempre".
+        if _PREFERENCE_PAT.search(combined):
+            return {
+                "durable": True,
+                "sensitivity": "auto",
+                "reason": "contém preferência de estilo ou workflow (prefiro, atalho, formato...)",
+                "target": "memory",
+            }
+
+        # --- confirm: regra de negócio explícita (sem marcador de preferência) ---
+        if _BUSINESS_RULE_PAT.search(combined):
+            return {
+                "durable": True,
+                "sensitivity": "confirm",
+                "reason": "contém marcador de regra de negócio (sempre, nunca, regra, política...)",
+                "target": "memory",
+            }
+
+        # --- skip: nenhum sinal de durabilidade ---
+        return {
+            "durable": False,
+            "sensitivity": "skip",
+            "reason": "nenhum padrão durável detectado — conteúdo parece efêmero",
+            "target": "memory",
+        }
+
+    except Exception as exc:
+        log.error("[agent_memory_context] classify_memory_candidate error: %s", exc)
+        return {
+            "durable": False,
+            "sensitivity": "skip",
+            "reason": f"erro interno no classificador: {exc}",
+            "target": "memory",
+        }
+
+
+def persist_memory_candidate(
+    agent_slug: str,
+    content: str,
+    sensitivity: str,
+    target: str,
+    source: str = "conversation",
+) -> dict:
+    """Persiste um candidato a memória conforme a sensibilidade classificada.
+
+    Comportamento:
+    - sensitivity='skip'    → retorna {"persisted": False, "reason": "skip"}
+    - sensitivity='confirm' → retorna {"needs_confirmation": True, "payload": {...}}
+                              NÃO grava nada; o chamador decide o que fazer com o payload.
+    - sensitivity='auto'    → grava em .claude/agent-memory/{agent_slug}/learned_{ts}.md
+                              com frontmatter runtime:true + retorna {"persisted": True, "path": ...}
+
+    Nunca grava em ledger YAML diretamente — para ledger, retorna payload para
+    o humano confirmar via upsert_resolution.
+
+    Fallback obrigatório: qualquer Exception → {"persisted": False, "error": str(e)}
+    """
+    try:
+        if sensitivity == "skip":
+            return {"persisted": False, "reason": "sensitivity=skip — conteúdo efêmero"}
+
+        if sensitivity == "confirm":
+            # Monta payload descritivo para que o chamador possa apresentar ao usuário
+            payload = {
+                "agent_slug": agent_slug,
+                "content": content,
+                "target": target,
+                "source": source,
+                "sensitivity": sensitivity,
+            }
+            log.info(
+                "[agent_memory_context] persist_memory_candidate: needs_confirmation "
+                "agent=%s target=%s source=%s",
+                agent_slug, target, source,
+            )
+            return {"needs_confirmation": True, "payload": payload}
+
+        if sensitivity == "auto":
+            # Grava em .claude/agent-memory/{agent_slug}/learned_{timestamp}.md
+            memory_dir = AGENT_MEMORY_DIR / agent_slug
+            memory_dir.mkdir(parents=True, exist_ok=True)
+
+            ts = int(_time.time())
+            filename = f"learned_{ts}.md"
+            fpath = memory_dir / filename
+
+            # Primeiro parágrafo do content como título implícito
+            first_line = content.strip().splitlines()[0][:80] if content.strip() else "aprendizado"
+
+            file_content = (
+                "---\n"
+                f"runtime: true\n"
+                f"source: {source}\n"
+                f"agent: {agent_slug}\n"
+                f"sensitivity: auto\n"
+                f"created_at: {_time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
+                "---\n\n"
+                f"## Aprendizado: {first_line}\n\n"
+                f"{content.strip()}\n"
+            )
+
+            fpath.write_text(file_content, encoding="utf-8")
+
+            log.info(
+                "[agent_memory_context] persist_memory_candidate: persisted auto "
+                "agent=%s file=%s",
+                agent_slug, filename,
+            )
+            return {"persisted": True, "path": str(fpath)}
+
+        # sensitivity desconhecida → skip seguro
+        return {
+            "persisted": False,
+            "reason": f"sensitivity desconhecida: {sensitivity!r}",
+        }
+
+    except Exception as exc:
+        log.error("[agent_memory_context] persist_memory_candidate error: %s", exc)
+        return {"persisted": False, "error": str(exc)}
