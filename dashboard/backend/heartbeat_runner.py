@@ -184,8 +184,24 @@ def step5_atomic_checkout(task_id: str | None, run_id: str, conn) -> bool:
 
 # ── Step 6: Assemble context ──────────────────────────────────────────────────
 
-def step6_assemble_context(identity: str, decision_context: dict, goal_id: str | None) -> str:
-    """Build the full prompt for Claude. Injects goal chain (Mission→Project→Goal) if goal_id is set."""
+def step6_assemble_context(
+    identity: str,
+    decision_context: dict,
+    goal_id: str | None,
+    agent_slug: str | None = None,
+) -> tuple[str, dict]:
+    """Build the full prompt for Claude.
+
+    Order:
+      1. Agent identity (already in `identity`)
+      2. [NEW] Runtime agent memory (files marked runtime: true in .claude/agent-memory/)
+      3. Goal chain (Mission→Project→Goal) if goal_id is set
+      4. Inbox (tickets)
+      5. Decision prompt
+
+    Returns:
+        (full_prompt, memory_audit_meta)
+    """
     inbox_summary = ""
     if decision_context.get("inbox_count", 0) > 0:
         inbox_summary = f"\n\nPending inbox items: {decision_context['inbox_count']}"
@@ -208,16 +224,26 @@ Respond concisely. If you decide to work, describe what you are doing.
 If you decide to skip, briefly explain why.
 """
 
-    # Inject goal chain context (F1.2) if goal_id is set
+    # Step 6a — Inject runtime agent memory (3.1)
+    memory_audit: dict = {"injected": False, "reason": "agent_slug not provided"}
+    if agent_slug:
+        try:
+            from agent_memory_context import inject_into_prompt as _mem_inject
+            base_prompt, memory_audit = _mem_inject(agent_slug, base_prompt)
+        except Exception as _mem_exc:
+            # Fallback: memory injection failure must NEVER break the heartbeat run
+            memory_audit = {"injected": False, "reason": str(_mem_exc)}
+
+    # Step 6b — Inject goal chain context (F1.2) if goal_id is set
     if goal_id:
         try:
             from goal_context import inject_into_prompt
-            return inject_into_prompt(base_prompt, goal_id=goal_id)
+            base_prompt = inject_into_prompt(base_prompt, goal_id=goal_id)
         except Exception:
             # goal_context module may not be available or goal not found — fallback gracefully
             pass
 
-    return base_prompt
+    return base_prompt, memory_audit
 
 
 # ── Step 7: Work — invoke Claude ──────────────────────────────────────────────
@@ -309,9 +335,19 @@ def step7_invoke_claude(
 
 # ── Step 8: Persist status ────────────────────────────────────────────────────
 
-def step8_persist(run_id: str, heartbeat_id: str, result: dict, trigger_id: str | None, triggered_by: str, prompt_preview: str, conn):
+def step8_persist(
+    run_id: str,
+    heartbeat_id: str,
+    result: dict,
+    trigger_id: str | None,
+    triggered_by: str,
+    prompt_preview: str,
+    conn,
+    memory_audit: dict | None = None,
+):
     """Write heartbeat_runs row and append JSONL log."""
     now = _now_iso()
+    memory_injected_json = json.dumps(memory_audit, ensure_ascii=False) if memory_audit else None
 
     # Upsert run (idempotent: if run_id already exists with status != running, skip)
     existing = conn.execute(
@@ -325,13 +361,15 @@ def step8_persist(run_id: str, heartbeat_id: str, result: dict, trigger_id: str 
     conn.execute(
         """INSERT INTO heartbeat_runs
            (run_id, heartbeat_id, trigger_id, started_at, ended_at, duration_ms,
-            tokens_in, tokens_out, cost_usd, status, prompt_preview, error, triggered_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            tokens_in, tokens_out, cost_usd, status, prompt_preview, error, triggered_by,
+            memory_injected)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(run_id) DO UPDATE SET
                ended_at=excluded.ended_at,
                duration_ms=excluded.duration_ms,
                status=excluded.status,
-               error=excluded.error""",
+               error=excluded.error,
+               memory_injected=excluded.memory_injected""",
         (
             run_id, heartbeat_id, trigger_id,
             result.get("started_at", now), now,
@@ -341,6 +379,7 @@ def step8_persist(run_id: str, heartbeat_id: str, result: dict, trigger_id: str 
             prompt_preview[:1000] if prompt_preview else None,
             result.get("error"),
             triggered_by,
+            memory_injected_json,
         ),
     )
     conn.commit()
@@ -359,6 +398,7 @@ def step8_persist(run_id: str, heartbeat_id: str, result: dict, trigger_id: str 
         "triggered_by": triggered_by,
         "ts": now,
         "error": result.get("error"),
+        "memory_audit": memory_audit,
     }
     with open(log_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
@@ -387,6 +427,7 @@ def step9_release_checkout(task_id: str | None, run_id: str, conn):
 _SYSTEM_HEARTBEAT_SCRIPTS: dict[str, str] = {
     "summary-watcher": "summary_watcher",
     "meta-watchdog-1h": "meta_watchdog",   # guard-rail R7: pure-Python watchdog
+    "li-evo-health-15m": "li_evo_health",  # C3 (li-prod audit): probe Evo CRM + Evo Go
 }
 
 
@@ -476,6 +517,7 @@ def run_heartbeat(heartbeat_id: str, triggered_by: str = "manual", trigger_id: s
         result = {"status": "fail", "error": None, "duration_ms": None, "agent": hb["agent"]}
         full_prompt = ""
         task_id = None
+        memory_audit: dict = {"injected": False, "reason": "steps not reached"}
 
         try:
             # Special case: agent='system' heartbeats run a Python script directly
@@ -512,8 +554,15 @@ def run_heartbeat(heartbeat_id: str, triggered_by: str = "manual", trigger_id: s
                     return
 
                 # Step 6
-                full_prompt = step6_assemble_context(identity, decision_ctx, hb.get("goal_id"))
-                print(f"[heartbeat_runner] step6 prompt assembled ({len(full_prompt)} chars)", flush=True)
+                full_prompt, memory_audit = step6_assemble_context(
+                    identity, decision_ctx, hb.get("goal_id"), agent_slug=hb.get("agent")
+                )
+                print(
+                    f"[heartbeat_runner] step6 prompt assembled ({len(full_prompt)} chars) "
+                    f"memory_injected={memory_audit.get('injected')} "
+                    f"memory_chars={memory_audit.get('chars', 0)}",
+                    flush=True,
+                )
 
                 # Step 7 — in-process handler OR Claude CLI subprocess
                 _handler_ref = hb.get("handler") or ""
@@ -579,7 +628,7 @@ def run_heartbeat(heartbeat_id: str, triggered_by: str = "manual", trigger_id: s
             print(f"[heartbeat_runner] ERROR in steps 1-7: {exc}", flush=True)
 
         # Step 8
-        step8_persist(run_id, heartbeat_id, result, trigger_id, triggered_by, full_prompt, conn)
+        step8_persist(run_id, heartbeat_id, result, trigger_id, triggered_by, full_prompt, conn, memory_audit=memory_audit)
         print(f"[heartbeat_runner] step8 persisted run_id={run_id} status={result['status']}", flush=True)
 
         # Step 9

@@ -527,6 +527,15 @@ with app.app_context():
         _conn.commit()
     # --- End Plugins Wave 1.1 migration ---
 
+    # --- Hermes 3.1: memory_injected column on heartbeat_runs ---
+    # Stores JSON audit of which agent-memory files were injected per run.
+    # Value: {"files": [...], "chars": N, "truncated": false} or {"injected": false, "reason": "..."}
+    _hr_cols = {row[1] for row in _cur.execute("PRAGMA table_info(heartbeat_runs)").fetchall()}
+    if "memory_injected" not in _hr_cols:
+        _cur.execute("ALTER TABLE heartbeat_runs ADD COLUMN memory_injected TEXT")
+        _conn.commit()
+    # --- End Hermes 3.1 migration ---
+
     # --- Wave 2.5: plugin_scan_cache + plugin_audit_log tables ---
     _existing_tables = {
         row[0]
