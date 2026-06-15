@@ -4,11 +4,11 @@ description: Triage and prioritize inbox emails. Summarize unread messages, clas
 compatibility: Requires gog CLI tool with email access
 metadata:
   author: gog-skills
-  version: "1.1"
-  # FAPEX_EXTENSION_POINT: quando o Fabio informar quais contas/labels FAPEX devem ser
-  # incluídas na triagem (modo somente-leitura, sem responder), adicionar aqui a lista
-  # de contas e configurar o fetch separado antes do Step 2. Por enquanto DESLIGADO.
-  # fapex_accounts: []  # ex: ["fapex@ufba.br", "label:FAPEX"]
+  version: "1.2"
+  # FAPEX: emails chegam encaminhados de fisouza@fapex.org.br → fabioisensee@gmail.com
+  # Filtro Gmail: "to:fisouza@fapex.org.br" captura os encaminhados pelo cabeçalho To: original
+  fapex_filter: "to:fisouza@fapex.org.br"
+  fapex_mode: read-only  # NUNCA responder, nunca agir — só ler e classificar
 allowed-tools: Bash(gog:*) Read
 ---
 
@@ -31,9 +31,14 @@ Use this skill when:
 
 The following live data is available:
 
-**Unread emails:**
+**Unread emails (caixa principal):**
 ```
 !`gog gmail search "is:unread" --max 25 --json 2>/dev/null || echo "GOG_NOT_CONFIGURED"`
+```
+
+**Unread emails FAPEX (fisouza@fapex.org.br — read-only, nunca responder):**
+```
+!`gog gmail search "is:unread to:fisouza@fapex.org.br" --max 10 --json 2>/dev/null || echo "GOG_NOT_CONFIGURED"`
 ```
 
 ## Inputs You Need
@@ -52,6 +57,13 @@ Before triaging:
 ## Workflow
 
 ### Step 1: Fetch Unread Emails
+
+Buscar em paralelo: caixa principal + FAPEX (read-only).
+
+**FAPEX — regra de ouro:** emails de `fisouza@fapex.org.br` são SEMPRE exibidos na seção
+"PRECISA RESPONDER" se forem de pessoa real. NUNCA sugerir reply, draft ou qualquer ação de
+envio para emails FAPEX — ação sugerida máxima: `create-task` ou `forward` (interno). Indicar
+na coluna "Motivo" que é conta FAPEX (read-only).
 
 If dynamic context shows `GOG_NOT_CONFIGURED`:
 - Inform user that GOG is not configured
