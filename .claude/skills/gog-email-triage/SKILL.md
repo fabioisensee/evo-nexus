@@ -4,7 +4,11 @@ description: Triage and prioritize inbox emails. Summarize unread messages, clas
 compatibility: Requires gog CLI tool with email access
 metadata:
   author: gog-skills
-  version: "1.0"
+  version: "1.1"
+  # FAPEX_EXTENSION_POINT: quando o Fabio informar quais contas/labels FAPEX devem ser
+  # incluídas na triagem (modo somente-leitura, sem responder), adicionar aqui a lista
+  # de contas e configurar o fetch separado antes do Step 2. Por enquanto DESLIGADO.
+  # fapex_accounts: []  # ex: ["fapex@ufba.br", "label:FAPEX"]
 allowed-tools: Bash(gog:*) Read
 ---
 
@@ -64,86 +68,100 @@ If email list is empty:
 
 For each email, determine:
 
+**Regra conservadora de classificação (obrigatória):**
+Na dúvida se um email precisa ou não de resposta, classificar como "PRECISA RESPONDER".
+O erro seguro é marcar algo importante como pendente; nunca o contrário.
+Só marcar "NÃO PRECISA RESPONDER" quando a evidência for clara (newsletter automatizada,
+notificação de sistema sem pedido de ação, ou remetente sem histórico de interação humana).
+
 **Urgency Level:**
-- **urgent**: Immediate attention required (< 2 hours)
-  - Keywords: "urgent", "ASAP", "immediately", "emergency"
-  - From: Boss, critical clients, system alerts
-  - Context: Blocking your work or others
-- **high**: Should respond today
-  - Action required by EOD
-  - Meeting invitations for soon
-  - Client/stakeholder requests
-- **medium**: Can respond within 2-3 days
-  - FYI with potential follow-up
-  - Non-urgent requests
-  - Team updates that may need input
-- **low**: No time pressure
-  - Newsletters, automated reports
-  - Social correspondence
-  - Informational only
+- **urgente**: Atenção imediata (< 2 horas)
+  - Palavras-chave: "urgente", "ASAP", "imediatamente", "emergência"
+  - Remetente: sócios, clientes críticos, alertas de sistema bloqueador
+  - Contexto: bloqueia trabalho seu ou de terceiros
+- **alto**: Responder hoje
+  - Ação necessária até fim do dia
+  - Convites de reunião para breve
+  - Pedidos de clientes, parceiros ou stakeholders
+- **medio**: Pode responder em 2-3 dias
+  - FYI com possível desdobramento
+  - Pedidos não urgentes
+  - Atualizações de time que podem requerer input
+- **baixo**: Sem pressão de prazo
+  - Newsletters, relatórios automáticos sem pedido de ação
+  - Correspondência social sem pendência
+  - Informativo puro (sem call-to-action)
+
+**Classificação precisa-responder:**
+- **PRECISA RESPONDER**: email de pessoa real com pedido de ação, decisão, confirmação,
+  agendamento, dúvida, proposta, ou qualquer situação onde ignorar gera prejuízo. Na
+  dúvida → PRECISA RESPONDER (regra conservadora).
+- **NAO PRECISA RESPONDER**: newsletters, notificações automáticas de sistema sem pedido
+  de ação humana, confirmações de entrega, recibos. Evidência clara é obrigatória.
 
 **Category:**
-- **action-required**: Needs a decision or action from you
-- **fyi**: Informational only, no action needed
-- **meeting**: Meeting invitation or scheduling
-- **social**: Personal correspondence
-- **newsletter**: Automated newsletters/updates
-- **spam**: Likely spam or unwanted
+- **action-required**: Requer decisão ou ação do Fabio
+- **fyi**: Informativo, sem ação necessária
+- **meeting**: Convite ou agendamento de reunião
+- **social**: Correspondência pessoal
+- **newsletter**: Newsletters/atualizações automáticas
+- **spam**: Provável spam ou indesejado
 
 **Suggested Action:**
-- **reply**: Draft a reply (use gog-email-draft skill)
-- **reply-all**: Draft reply-all
-- **forward**: Forward to someone else
-- **archive**: No action needed, remove from inbox
-- **create-task**: Convert to task (use gog-tasks skill)
-- **schedule-meeting**: Set up meeting (use gog-calendar skill)
-- **block-sender**: Mark as spam/block
-- **delete**: Junk, delete immediately
+- **reply**: Rascunhar resposta (skill gog-email-draft)
+- **reply-all**: Responder para todos
+- **forward**: Encaminhar para terceiro
+- **archive**: Sem ação, remover da caixa
+- **create-task**: Converter em tarefa (skill gog-tasks)
+- **schedule-meeting**: Agendar reunião (skill gog-calendar)
+- **block-sender**: Marcar como spam/bloquear
+- **delete**: Lixo, deletar imediatamente
 
 ### Step 3: Generate Triage Summary
 
-Output in this format:
+Produzir o output em PT-BR no seguinte formato.
+Obedecer §3 do CLAUDE.md global: máximo 5 itens em bullets; mais → tabela.
+A seção "PRECISA RESPONDER" é sempre apresentada primeiro e em destaque.
 
 ```markdown
-# Email Triage Summary
+# Triagem de Email — DD/MM/YYYY HH:MM
 
-📧 **Total Unread**: [N] messages
-⚠️  **Urgent**: [N] | 🔴 **High**: [N] | 🟡 **Medium**: [N] | 🟢 **Low**: [N]
-
-## Top 3 Priorities
-
-1. **[Subject]** from [Sender]
-   - Urgency: [urgent/high/medium/low]
-   - Reason: [1-line rationale]
-   - Suggested action: [action]
-
-2. [...]
-
-3. [...]
-
-## All Messages
-
-| ID (last 6) | From | Subject (truncated) | Urgency | Category | Action | Rationale |
-|-------------|------|---------------------|---------|----------|--------|-----------|
-| abc123 | sender@example.com | Meeting tomorrow? | high | meeting | reply | Needs response by EOD |
-| def456 | newsletter@... | Weekly update | low | newsletter | archive | FYI only |
-| [...] | [...] | [...] | [...] | [...] | [...] | [...] |
-
-## Suggested Next Actions
-
-- [ ] **Reply to [N] urgent/high priority emails** (IDs: abc123, def456)
-- [ ] **Create tasks for [N] action items** (IDs: ghi789)
-- [ ] **Schedule meeting for [topic]** (ID: jkl012)
-- [ ] **Archive [N] newsletters and FYI messages**
-- [ ] **Block [N] spam senders**
+Total não lidos: [N] | Precisa responder: [N] | Nao precisa: [N]
+Urgente: [N] | Alto: [N] | Medio: [N] | Baixo: [N]
 
 ---
 
-**Next Steps**:
-- To draft a reply: "Draft a reply to [email ID or subject]"
-- To create task: "Create a task for [email ID or subject]"
-- To schedule meeting: "Schedule meeting about [topic]"
-- To see email content: "Show me email [ID]"
+## PRECISA RESPONDER ([N] emails)
+
+| ID | De | Assunto | Urgencia | Acao sugerida | Motivo |
+|----|----|---------|----------|---------------|--------|
+| abc123 | fulano@exemplo.com | Aprovacao orcamento | urgente | reply | Bloqueia planejamento Q2 |
+| def456 | cliente@acme.com | Demo amanha | alto | reply | Reuniao em < 24h |
+| [...] | [...] | [...] | [...] | [...] | [...] |
+
+## Prioridades (top 5)
+
+1. **[Assunto]** — de [Remetente]
+   Urgencia: [urgente/alto/medio/baixo] | Acao: [reply/create-task/schedule-meeting]
+   Motivo: [1 linha]
+
+2-5. [idem]
+
+---
+
+## NAO PRECISA RESPONDER ([N] emails)
+
+| ID | De | Assunto | Categoria | Acao sugerida |
+|----|----|---------|-----------|---------------|
+| ghi789 | news@... | Weekly update | newsletter | archive |
+
+---
+
+## Proximas acoes
+
+- Responder [N] emails urgentes/altos (IDs: ...)
+- Criar tarefas para [N] pendencias (IDs: ...)
+- Arquivar [N] newsletters/notificacoes
 ```
 
 ### Step 4: Save HTML Artifact
@@ -163,22 +181,26 @@ After presenting the triage:
 
 ## Output Format (Strict)
 
-The triage summary MUST include:
+O resumo de triagem DEVE conter (em PT-BR):
 
-1. **Header stats**: Total count + urgency breakdown
-2. **Top 3 priorities**: Most urgent/important emails with rationale
-3. **Complete table**: All emails with classifications
-4. **Suggested next actions**: Checklist of proposed actions grouped by type
-5. **Next steps prompt**: Clear options for follow-up
+1. **Cabecalho**: Total nao lidos + contagem PRECISA RESPONDER vs NAO PRECISA + breakdown de urgencia
+2. **Tabela PRECISA RESPONDER**: todos os emails que requerem acao, ordenados por urgencia decrescente
+3. **Top 5 prioridades**: lista de bullets com assunto, remetente, urgencia, acao e motivo (1 linha)
+4. **Tabela NAO PRECISA RESPONDER**: emails informacionais confirmados (newsletters, notificacoes auto)
+5. **Proximas acoes**: checklist agrupado por tipo (maximo 5 bullets ou tabela se mais)
 
-**Table columns** (in order):
-1. ID (last 6 chars) - for reference
-2. From - sender email or name
-3. Subject (truncated to ~40 chars)
-4. Urgency - urgent/high/medium/low
-5. Category - action-required/fyi/meeting/social/newsletter/spam
-6. Action - reply/archive/create-task/etc
-7. Rationale - 1-line explanation
+**Regra de ouro**: na duvida qual secao → PRECISA RESPONDER. Erro seguro = falso positivo.
+
+**Colunas da tabela PRECISA RESPONDER** (em ordem):
+1. ID (ultimos 6 chars)
+2. De — email ou nome do remetente
+3. Assunto (truncado em ~40 chars)
+4. Urgencia — urgente/alto/medio/baixo
+5. Acao sugerida — reply/create-task/schedule-meeting/forward
+6. Motivo — 1 linha
+
+**Colunas da tabela NAO PRECISA RESPONDER**:
+1. ID | De | Assunto | Categoria | Acao sugerida (archive/delete/block-sender)
 
 ## Examples
 
@@ -308,8 +330,11 @@ The remaining 8 emails are medium/low priority. Want to see those too?
 **Resolution**:
 1. Fetch full email with `gog email get --id <id>`
 2. Read first ~200 chars of body for context
-3. If still uncertain, default to "medium" urgency and "action-required" category
-4. Note in rationale: "Needs review to determine priority"
+3. Se ainda incerto: aplicar regra conservadora — classificar como PRECISA RESPONDER,
+   urgencia "medio", categoria "action-required"
+4. Registrar no motivo: "Incerto — classificado como pendente por seguranca"
+5. Nunca classificar como "NAO PRECISA RESPONDER" sem evidencia clara de que e
+   automatizado ou sem pedido de acao humana.
 
 ## Safety Rules
 
