@@ -237,6 +237,8 @@ COMMENT ON VIEW vw_produtividade_mensal IS
 -- vw_aging_recebiveis — encapsula a Query #4 (aging de recebíveis em aberto)
 -- SEM dedup: fonte única (advbox_id já é único). CURRENT_DATE avaliado a cada consulta.
 -- -----------------------------------------------------------------------------
+-- vw_aging_recebiveis: SOMENTE vencidos ou sem vencimento (não inclui a vencer).
+-- Para recebíveis futuros, use vw_pipeline_recebiveis.
 CREATE OR REPLACE VIEW vw_aging_recebiveis AS
 SELECT
     advbox_id,
@@ -245,10 +247,9 @@ SELECT
     description,
     date_due,
     amount,
-    (CURRENT_DATE - date_due)                AS days_overdue,        -- negativo = a vencer
+    (CURRENT_DATE - date_due)                AS days_overdue,
     CASE
         WHEN date_due IS NULL                          THEN '5 · sem vencimento'
-        WHEN CURRENT_DATE < date_due                   THEN '0 · a vencer'
         WHEN CURRENT_DATE - date_due BETWEEN 0  AND 30 THEN '1 · 0-30 dias'
         WHEN CURRENT_DATE - date_due BETWEEN 31 AND 60 THEN '2 · 31-60 dias'
         WHEN CURRENT_DATE - date_due BETWEEN 61 AND 90 THEN '3 · 61-90 dias'
@@ -256,7 +257,48 @@ SELECT
     END                                      AS aging_bucket
 FROM advbox_transactions
 WHERE entry_type = 'income'
-  AND date_payment IS NULL;
+  AND date_payment IS NULL
+  AND (date_due IS NULL OR date_due <= CURRENT_DATE);  -- exclui a vencer
 
 COMMENT ON VIEW vw_aging_recebiveis IS
-'Recebíveis AdvBox em aberto (income, date_payment IS NULL) por faixa de atraso vs date_due. SEM dedup (advbox_id é único; dedup por hash apagaria parcelas legítimas). Resumo: SELECT aging_bucket, count(*), sum(amount) FROM vw_aging_recebiveis GROUP BY 1 ORDER BY 1;';
+'Recebíveis vencidos ou sem vencimento (income + date_payment IS NULL + date_due <= hoje ou NULL). SEM dedup. Para recebíveis futuros use vw_pipeline_recebiveis. Resumo: SELECT aging_bucket, count(*), sum(amount) FROM vw_aging_recebiveis GROUP BY 1 ORDER BY 1;';
+
+-- -----------------------------------------------------------------------------
+-- vw_pipeline_recebiveis — receitas futuras a receber (date_due > hoje)
+-- Complementa vw_aging_recebiveis para visão de caixa projetado.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE VIEW vw_pipeline_recebiveis AS
+SELECT
+    advbox_id,
+    customers_id,
+    lawsuits_id,
+    description,
+    date_due,
+    amount,
+    (date_due - CURRENT_DATE)               AS dias_para_vencer,
+    competence
+FROM advbox_transactions
+WHERE entry_type = 'income'
+  AND date_payment IS NULL
+  AND date_due > CURRENT_DATE
+ORDER BY date_due;
+
+COMMENT ON VIEW vw_pipeline_recebiveis IS
+'Receitas futuras a receber (income + date_payment IS NULL + date_due > hoje). Pipeline de caixa. NÃO entra no aging — são projeções, não inadimplência.';
+
+-- -----------------------------------------------------------------------------
+-- etl_alertas — alertas detectados durante o ETL (violações de regra de negócio)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS etl_alertas (
+    id           BIGSERIAL PRIMARY KEY,
+    advbox_id    BIGINT,
+    tipo         TEXT NOT NULL,   -- ex.: 'PARCERIA_DIA_IRREGULAR'
+    detalhe      TEXT,
+    detectado_em TIMESTAMPTZ DEFAULT now(),
+    resolvido    BOOLEAN DEFAULT FALSE,
+    resolucao    TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_etl_alertas_tipo ON etl_alertas (tipo, resolvido);
+
+COMMENT ON TABLE etl_alertas IS
+'Violações de regra de negócio detectadas durante o ETL. Tipos: PARCERIA_DIA_IRREGULAR (cat=34, dia≠05). Revisar antes do fechamento mensal. Marcar resolvido=TRUE após tratar.';

@@ -116,3 +116,43 @@ ORDER BY aging_bucket;
 
 -- Detalhe linha-a-linha (quem deve, quanto, há quanto tempo):
 --   SELECT * FROM vw_aging_recebiveis ORDER BY days_overdue DESC;
+
+
+-- -----------------------------------------------------------------------------
+-- Q5 — CANDIDATOS A PAR PROJEÇÃO × REALIZAÇÃO (mesmo mês de competência)
+-- Detecta lançamentos que podem ser a "realização" de uma "projeção" já existente:
+-- mesmo categories_id + cost_centers_id + customers_id + competence, onde um tem
+-- date_payment IS NULL e outro tem date_payment NOT NULL.
+--
+-- RESULTADO: lista para revisão humana ANTES do fechamento — não auto-merge.
+-- REGRA: ao realizar, AJUSTAR a projeção existente, NÃO criar novo lançamento.
+-- Parâmetro: :month = '2026-06-01' (1º dia do mês de competência).
+-- -----------------------------------------------------------------------------
+SELECT
+    p.advbox_id                          AS projecao_id,
+    r.advbox_id                          AS realizacao_id,
+    p.date_due                           AS projecao_vencimento,
+    r.date_payment                       AS realizacao_pagamento,
+    p.amount::numeric(14,2)              AS projecao_valor,
+    r.amount::numeric(14,2)              AS realizacao_valor,
+    abs(p.amount - r.amount)::numeric(14,2) AS diferenca,
+    p.description                        AS projecao_descricao,
+    r.description                        AS realizacao_descricao,
+    p.competence,
+    p.categories_id,
+    p.cost_centers_id,
+    p.customers_id
+FROM advbox_mirror.advbox_transactions p
+JOIN advbox_mirror.advbox_transactions r
+    ON  p.categories_id   = r.categories_id
+    AND p.cost_centers_id = r.cost_centers_id
+    AND p.customers_id    = r.customers_id
+    AND p.competence      = r.competence
+    AND p.advbox_id       < r.advbox_id   -- evita par duplicado A-B e B-A
+WHERE p.date_payment IS NULL
+  AND r.date_payment IS NOT NULL
+  AND p.competence_date = :month          -- ex.: '2026-06-01'
+ORDER BY diferenca, p.categories_id, p.customers_id;
+-- ⚠ Resultado > 0: revisar cada par manualmente. Se projeção e realização forem
+--   o mesmo evento, manter apenas o com date_payment (ou ajustar a projeção)
+--   e encerrar o par. Não deletar sem conferir no AdvBox web.

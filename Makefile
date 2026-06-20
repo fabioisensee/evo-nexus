@@ -9,8 +9,8 @@
 # run them with: make run R=<id>  (e.g. make run R=fin-pulse)
 # List all available: make list-routines
 
-# Auto-detect: uv if available, fallback to python3
-PYTHON := $(shell command -v uv >/dev/null 2>&1 && echo "uv run python" || echo "python3")
+# Auto-detect: uv > .venv > python3
+PYTHON := $(shell command -v uv >/dev/null 2>&1 && echo "uv run python" || ([ -f .venv/bin/python3 ] && echo ".venv/bin/python3" || echo "python3"))
 ADW_DIR := ADWs/routines
 
 # Load .env if it exists
@@ -42,8 +42,11 @@ eod:                ## 🌙 End of day consolidation — memory, logs, learnings
 memory:             ## 🧠 Consolidate memory (@clawdia)
 	$(PYTHON) $(ADW_DIR)/memory_sync.py
 
+memory-check:       ## 🔍 Memory structural check — paths, folders, stale files (determinístico, sem tokens)
+	python3 scripts/memory_lint.py
+
 memory-lint:        ## 🔍 Memory health check — contradictions, gaps, stale data (@clawdia)
-	$(PYTHON) $(ADW_DIR)/memory_lint.py
+	python3 scripts/memory_lint.py && $(PYTHON) $(ADW_DIR)/memory_lint.py
 
 weekly:             ## 📊 Full weekly review (@clawdia)
 	$(PYTHON) $(ADW_DIR)/weekly_review.py
@@ -83,6 +86,66 @@ team-dashboard:     ## 🧪 Dashboard via agent team (parallel, experimental)
 team-weekly:        ## 🧪 Weekly review via agent team (parallel, experimental)
 	@echo "⚠️  Agent Teams mode — expect higher token cost (~3-5x vs normal)"
 	$(PYTHON) $(ADW_DIR)/weekly_review.py --team
+
+# ── LI (Lopes & Isensee) controller_li ───
+
+li-sync:            ## 🔄 LI: ADVBOX nightly sync — clientes, processos, tarefas (02:00 diário)
+	$(PYTHON) $(ADW_DIR)/custom/li_nightly_sync.py
+
+li-alert:           ## 📋 LI: Prazos AI — briefing interpretado Claude + Telegram + WhatsApp (08:00)
+	$(PYTHON) $(ADW_DIR)/custom/li_prazos_ai.py
+
+li-alert-raw:       ## 📋 LI: Prazos brutos (sem AI) — fallback/debug
+	$(PYTHON) $(ADW_DIR)/custom/li_prazos_alert.py
+
+li-movements:       ## 🔄 LI: Movements sync semanal — movimentações processuais (Dom 03:30)
+	$(PYTHON) $(ADW_DIR)/custom/li_movements_sync.py
+
+li-healthcheck:     ## 🩺 LI: Health-check sync PG + auto-cura (09:00/15:00/21:00)
+	$(PYTHON) $(ADW_DIR)/custom/li_sync_healthcheck.py
+
+# ── Jarvis (assistente pessoal) ──────────
+
+JARVIS_PID := /tmp/jarvis_bot.pid
+JARVIS_LOG := /tmp/jarvis_bot.log
+
+jarvis:             ## 🤖 Jarvis: Inicia assistente pessoal (Telegram bot)
+	@if [ -f $(JARVIS_PID) ] && kill -0 $$(cat $(JARVIS_PID)) 2>/dev/null; then \
+		echo "⚠ Jarvis já está rodando (PID=$$(cat $(JARVIS_PID))). Use 'make jarvis-stop' primeiro."; \
+	else \
+		nohup $(PYTHON) -u $(ADW_DIR)/custom/jarvis_bot.py >> $(JARVIS_LOG) 2>&1 & echo $$! > $(JARVIS_PID); \
+		sleep 1; \
+		echo "✅ Jarvis online (PID=$$(cat $(JARVIS_PID)))"; \
+		echo "📄 Log: tail -f $(JARVIS_LOG)"; \
+		echo "🛑 Parar: make jarvis-stop"; \
+	fi
+
+jarvis-stop:        ## 🛑 Jarvis: Para o bot
+	@if [ -f $(JARVIS_PID) ]; then \
+		kill $$(cat $(JARVIS_PID)) 2>/dev/null && echo "✅ Jarvis offline" || echo "⚠ Processo não encontrado"; \
+		rm -f $(JARVIS_PID); \
+	else \
+		echo "⚠ Jarvis não estava rodando"; \
+	fi
+
+jarvis-logs:        ## 📄 Jarvis: Logs em tempo real
+	@tail -f $(JARVIS_LOG)
+
+jarvis-test:        ## 🧪 Jarvis: Dispara /dia via API Telegram (smoke test)
+	@bash -c 'set -a && source .env && set +a && curl -s "https://api.telegram.org/bot$$TELEGRAM_BOT_TOKEN/sendMessage" \
+		-H "Content-Type: application/json" \
+		-d "{\"chat_id\": \"$$TELEGRAM_CHAT_ID\", \"text\": \"/oi\"}" | python3 -m json.tool | head -8'
+
+# ── Aliases legacy (li-bot redireciona para jarvis) ──
+
+LI_BOT_PID := /tmp/li_bot.pid
+LI_BOT_LOG := /tmp/li_bot.log
+
+li-bot: jarvis       ## 🔁 (legacy) Alias para 'make jarvis'
+
+li-bot-stop: jarvis-stop  ## 🔁 (legacy) Alias para 'make jarvis-stop'
+
+li-bot-logs: jarvis-logs  ## 🔁 (legacy) Alias para 'make jarvis-logs'
 
 # ── Combos ────────────────────────────────
 
@@ -149,6 +212,9 @@ uninstall:          ## 🗑️  Full cleanup — stop services, remove nginx, da
 
 bling-auth:         ## 🔐 Bling OAuth2 login (one-time: capture access + refresh tokens into .env)
 	@python3 .claude/skills/int-bling/scripts/bling_auth.py
+
+gmail-auth:         ## 🔐 Gmail OAuth2 login (one-time: authorize Gmail send scope + save GMAIL_REFRESH_TOKEN into .env)
+	@python3 .claude/skills/gog-email-send/scripts/google_auth.py
 
 telegram:           ## 📨 Start Telegram bot in background (screen)
 	@if screen -list | grep -q '\.telegram'; then \
@@ -279,5 +345,5 @@ heartbeat-run:      ## ▶️  Run a heartbeat manually: make heartbeat-run ID=a
 help:               ## 📖 Show this help
 	@grep -E '^[a-zA-Z_-]+:.*##' Makefile | sort | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: morning eod memory memory-lint weekly run list-routines daily scheduler dashboard-app terminal-logs terminal-stop telegram telegram-stop telegram-attach discord-channel discord-channel-stop discord-channel-attach imessage imessage-stop imessage-attach backup backup-s3 restore backup-list backup-daily logs logs-detail logs-tail metrics clean-logs docker-dashboard docker-telegram docker-down docker-logs docker-run docker-build help docs-build setup team-strategy team-dashboard team-weekly learn-weekly heartbeat-lint heartbeat-run
+.PHONY: morning eod memory memory-check memory-lint weekly run list-routines daily scheduler dashboard-app terminal-logs terminal-stop telegram telegram-stop telegram-attach discord-channel discord-channel-stop discord-channel-attach imessage imessage-stop imessage-attach backup backup-s3 restore backup-list backup-daily logs logs-detail logs-tail metrics clean-logs docker-dashboard docker-telegram docker-down docker-logs docker-run docker-build help docs-build setup team-strategy team-dashboard team-weekly learn-weekly heartbeat-lint heartbeat-run li-sync li-alert li-alert-raw li-movements li-healthcheck li-bot li-bot-stop li-bot-logs jarvis jarvis-stop jarvis-logs jarvis-test bling-auth gmail-auth
 .DEFAULT_GOAL := help

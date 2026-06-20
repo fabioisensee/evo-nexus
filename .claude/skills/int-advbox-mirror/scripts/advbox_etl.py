@@ -47,8 +47,12 @@ GET_RPM = 25                 # margem sob o limite oficial 30/min (o app control
 PAGE_SIZE = 100              # paginação (máx recomendado)
 HARD_PAGE_CAP = 1000         # trava anti-loop (100k linhas)
 BR_TZ = timezone(timedelta(hours=-3))   # America/Sao_Paulo/Bahia (sem horário de verão desde 2019)
+CATEGORIA_PARCERIA = 34   # category_id de parcerias — vencimento obrigatório no dia 05
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AdvboxController/2.0"  # User-Agent obrigatório (WAF)
+
+# Alertas ETL acumulados durante a fase de transform; gravados em etl_alertas no load.
+_pending_alertas: list[dict] = []
 
 
 def _load_dotenv():
@@ -278,15 +282,28 @@ def build_transaction(r):
         desc = desc.replace("×", "x")
     cat = r.get("categories_id")
     cc = r.get("cost_centers_id")
+    date_due = parse_date(r.get("date_due"))
     row = {
         "advbox_id": r["id"], "hash": tx_hash(date_payment, amount, desc, cat, cc),
         "entry_type": et, "amount_text": clean(r.get("amount")), "amount": amount,
-        "date_due": parse_date(r.get("date_due")), "date_payment": date_payment,
+        "date_due": date_due, "date_payment": date_payment,
         "description": desc, "categories_id": cat, "cost_centers_id": cc,
         "customers_id": r.get("customers_id"), "lawsuits_id": r.get("lawsuits_id") or r.get("lawsuit_id"),
         "competence": clean(r.get("competence")), "departments_id": r.get("departments_id"),
         "created_at": parse_ts(r.get("created_at")),
     }
+    # Alerta ETL: parceria (cat=34) com dia de vencimento diferente de 05.
+    # Validação do MÊS correto (deve ser M+1 do recebimento) fica na skill
+    # fin-li-apuracao-folha-mensal — aqui monitoramos apenas o DIA.
+    if cat == CATEGORIA_PARCERIA and date_due and date_due.day != 5:
+        _pending_alertas.append({
+            "advbox_id": r["id"],
+            "tipo": "PARCERIA_DIA_IRREGULAR",
+            "detalhe": (
+                f"cat=34, date_due={date_due.isoformat()}, dia={date_due.day} "
+                f"(esperado 05 — regra: parceria vence dia 05 do mês seguinte ao recebimento)"
+            ),
+        })
     return row, None
 
 
@@ -303,6 +320,20 @@ CONFLICT = {
     "advbox_posts": ["advbox_id"], "advbox_post_users": ["post_id", "user_id"],
     "advbox_transactions": ["advbox_id"],
 }
+
+
+def _flush_etl_alertas(cur) -> int:
+    """Grava alertas acumulados em advbox_mirror.etl_alertas. Limpa a lista global. Retorna count."""
+    global _pending_alertas
+    if not _pending_alertas:
+        return 0
+    cur.executemany(
+        "INSERT INTO advbox_mirror.etl_alertas (advbox_id, tipo, detalhe) VALUES (%s, %s, %s)",
+        [(a["advbox_id"], a["tipo"], a["detalhe"]) for a in _pending_alertas],
+    )
+    n = len(_pending_alertas)
+    _pending_alertas = []
+    return n
 
 
 def _upsert(cur, table, rows):
@@ -404,6 +435,7 @@ def run(entities, dsn, dry_run=False, limit_pages=None, tx_filters=None, extra_f
             params = dict(extra_filters.get("transactions") or {})
             params.update(tx_filters or {})
             raw = list(ext.paginate("/transactions", params=params, limit_pages=limit_pages))
+            _pending_alertas.clear()   # garantir lista limpa antes do transform
             rows, dropped = [], {}
             for r in raw:
                 row, reason = build_transaction(r)
@@ -418,9 +450,12 @@ def run(entities, dsn, dry_run=False, limit_pages=None, tx_filters=None, extra_f
                     n1 = _nullify_orphans(rows, "customers_id", cust_ids)
                     n2 = _nullify_orphans(rows, "lawsuits_id", law_ids)
                     _upsert(cur, "advbox_transactions", rows)
+                    n_alertas = _flush_etl_alertas(cur)
                 conn.commit()
                 if n1 or n2:
                     log(f"  ⚠ órfãos anulados: customers_id={n1}, lawsuits_id={n2}")
+                if n_alertas:
+                    log(f"  ⚠ {n_alertas} alerta(s) ETL gravado(s) em etl_alertas (PARCERIA_DIA_IRREGULAR)")
             log(f"  {len(rows)} transações carregadas" + (f" | DESCARTADAS: {dropped}" if dropped else ""))
             summary["transactions"] = len(rows)
             if dropped:
