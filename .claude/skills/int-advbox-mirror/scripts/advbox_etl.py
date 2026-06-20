@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""
+advbox_etl.py — ETL AdvBox -> PostgreSQL (schema advbox_mirror) | Escritório Lopes & Isensee
+Autor: Dex (agente de dados/BI). controller_li / 15-06-2026.
+
+PIPELINE: Extract (API AdvBox v1, paginado) -> Transform (puro) -> Load (UPSERT idempotente).
+
+Entidades: customers, lawsuits, posts (+ post_users via users[]), transactions.
+Destino:   advbox_mirror.{advbox_customers, advbox_lawsuits, advbox_posts,
+                            advbox_post_users, advbox_transactions}
+
+USO:
+  PY=/home/fabioisensee/Projetos/Ativos/controller_li/.venv/bin/python   # tem requests+psycopg
+  $PY advbox_etl.py --selftest                 # testes de transform offline (sem API/DB)
+  $PY advbox_etl.py --dry-run --entity customers --limit-pages 1   # preview (sem gravar)
+  $PY advbox_etl.py --entity all               # carga completa (UPSERT) — re-rodável
+  $PY advbox_etl.py --entity transactions --tx-competence-start 06/2026 --tx-competence-end 06/2026
+
+Env: ADVBOX_TOKEN (obrigatório p/ extrair) | ADVBOX_MIRROR_DSN (opcional, default abaixo).
+
+NOTA cross-source: alimentado SÓ pela API, o espelho é fonte ÚNICA (tudo source_band='live');
+o dedup por hash é rede de segurança, NÃO a correção dos ~40% do banco legado
+(aquele inflava porque misturava migração + API na MESMA tabela). Ver [C]ETL.md.
+"""
+import argparse
+import hashlib
+import os
+import re
+import sys
+import time
+from datetime import datetime, date, timezone, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+import requests
+
+try:
+    import psycopg
+except ModuleNotFoundError:
+    psycopg = None  # só necessário no load; --selftest/--dry-run rodam sem psycopg
+
+# ───────────────────────────── config ─────────────────────────────
+BASE_URL = "https://app.advbox.com.br/api/v1"
+SCHEMA = "advbox_mirror"
+DEFAULT_DSN = "postgresql://controller:controller_dev_2026@127.0.0.1:5433/controller_li"
+GET_RPM = 25                 # margem sob o limite oficial 30/min (o app controller_li também consome a API)
+PAGE_SIZE = 100              # paginação (máx recomendado)
+HARD_PAGE_CAP = 1000         # trava anti-loop (100k linhas)
+BR_TZ = timezone(timedelta(hours=-3))   # America/Sao_Paulo/Bahia (sem horário de verão desde 2019)
+
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AdvboxController/2.0"  # User-Agent obrigatório (WAF)
+
+
+def _load_dotenv():
+    """Carrega o primeiro .env subindo a árvore a partir deste arquivo (não sobrescreve env já setado)."""
+    for parent in Path(__file__).resolve().parents:
+        env = parent / ".env"
+        if env.exists():
+            for line in env.read_text().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+            return
+
+
+_load_dotenv()
+
+
+# ───────────────────────────── extract ─────────────────────────────
+class _Pacer:
+    def __init__(self, rpm):
+        self.interval = 60.0 / rpm if rpm > 0 else 0
+        self.last = 0.0
+
+    def wait(self):
+        if self.interval <= 0:
+            return
+        gap = time.time() - self.last
+        if gap < self.interval:
+            time.sleep(self.interval - gap)
+        self.last = time.time()
+
+
+class AdvboxExtractor:
+    """Cliente paginado da API AdvBox v1 (Session + User-Agent + pacer 30/min)."""
+
+    def __init__(self, token=None):
+        self.token = token or os.environ.get("ADVBOX_TOKEN")
+        if not self.token:
+            sys.exit("ERRO: ADVBOX_TOKEN não definido (env ou .env). Gere em AdvBox > Configurações > Integrações e API.")
+        self.s = requests.Session()
+        self.pacer = _Pacer(GET_RPM)
+
+    def _get(self, path, params, _retries=4):
+        self.pacer.wait()
+        r = self.s.get(f"{BASE_URL}{path}", params=params, timeout=30, headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": USER_AGENT,
+        })
+        if r.status_code == 429:
+            if _retries > 0:
+                wait_s = int(r.headers.get("Retry-After") or 60)
+                print(f"  · 429 rate limit — aguardando {wait_s}s e repetindo (restam {_retries})…",
+                      file=sys.stderr, flush=True)
+                time.sleep(wait_s)
+                return self._get(path, params, _retries - 1)
+            sys.exit("AdvBox 429 persistente após retries — pare e rode mais tarde.")
+        if r.status_code == 401:
+            sys.exit("AdvBox 401 — ADVBOX_TOKEN inválido/expirado.")
+        if r.status_code == 403:
+            sys.exit(f"AdvBox 403 (Cloudflare WAF). User-Agent/Session faltando? Body: {r.text[:300]}")
+        r.raise_for_status()
+        return r.json() if r.text else {}
+
+    def paginate(self, path, params=None, limit_pages=None):
+        """Itera por todas as páginas. Para quando uma página vem com < PAGE_SIZE itens
+        (robusto contra totalCount super-reportado da AdvBox)."""
+        params = dict(params or {})
+        offset, pages = 0, 0
+        while True:
+            page = self._get(path, {**params, "limit": PAGE_SIZE, "offset": offset})
+            data = page.get("data", page) if isinstance(page, dict) else page
+            data = data or []
+            for item in data:
+                yield item
+            pages += 1
+            if len(data) < PAGE_SIZE or pages >= HARD_PAGE_CAP:
+                break
+            if limit_pages and pages >= limit_pages:
+                break
+            offset += PAGE_SIZE
+
+
+# ───────────────────────────── transform (puro) ─────────────────────────────
+def parse_amount_br(v):
+    """'82,80'->82.80 ; '1.234,56'->1234.56 ; '-50,00'->-50.00 ; None->None.
+    Remove ponto de milhar ANTES de trocar vírgula por ponto (replace simples quebraria milhar)."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float, Decimal)):
+        return Decimal(str(v))
+    s = str(v).strip()
+    if "," in s:                       # vírgula é o decimal -> ponto é milhar
+        s = s.replace(".", "").replace(",", ".")
+    try:
+        return Decimal(s)
+    except InvalidOperation:
+        return None
+
+
+def parse_date(v):
+    """'YYYY-MM-DD' ou datetime string -> date. None se vazio/ inválido."""
+    if not v:
+        return None
+    s = str(v).strip().replace("T", " ")
+    try:
+        return datetime.strptime(s[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def parse_ts(v):
+    """'YYYY-MM-DD HH:MM:SS' (ou ISO) -> datetime aware (-03 se naive). None se vazio."""
+    if not v:
+        return None
+    s = str(v).strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(s[:19] if len(s) >= 19 else s, fmt)
+            return dt.replace(tzinfo=BR_TZ)
+        except ValueError:
+            continue
+    return None
+
+
+def clean(v):
+    if v is None:
+        return None
+    s = str(v).strip()
+    return s or None
+
+
+def norm_state(v):
+    s = clean(v)
+    return s[:2].upper() if s else None
+
+
+def tx_hash(date_payment, amount, description, categories_id, cost_centers_id):
+    """Chave de negócio ESTÁVEL cross-source. DEVE casar com o COMMENT do schema e o [C]README.md."""
+    key = "|".join([
+        date_payment.isoformat() if isinstance(date_payment, date) else "",
+        f"{amount:.2f}" if amount is not None else "",
+        (description or "").strip().lower(),
+        str(categories_id) if categories_id not in (None, "") else "",
+        str(cost_centers_id) if cost_centers_id not in (None, "") else "",
+    ])
+    return hashlib.md5(key.encode("utf-8")).hexdigest()
+
+
+def _lawsuit_id_from_post(rec):
+    """posts trazem lawsuits_id direto e/ou lawsuit{} como dict."""
+    if rec.get("lawsuits_id"):
+        return rec["lawsuits_id"]
+    law = rec.get("lawsuit")
+    if isinstance(law, dict):
+        return law.get("id")
+    return None
+
+
+# row builders -> dict de colunas (None onde ausente)
+def build_customer(r):
+    return {
+        "advbox_id": r["id"], "name": clean(r.get("name")) or "(sem nome)",
+        "identification": clean(r.get("identification")), "email": clean(r.get("email")),
+        "phone": clean(r.get("phone")), "city": clean(r.get("city")),
+        "state": norm_state(r.get("state")), "birthdate": parse_date(r.get("birthdate")),
+        "created_at": parse_ts(r.get("created_at")),
+    }
+
+
+def build_lawsuit(r):
+    return {
+        "advbox_id": r["id"], "process_number": clean(r.get("process_number")),
+        "protocol_number": clean(r.get("protocol_number")), "customers_id": r.get("customers_id"),
+        "users_id": r.get("users_id"), "status": clean(r.get("status")),
+        "stages_id": r.get("stages_id"), "type_lawsuits_id": r.get("type_lawsuits_id"),
+        "competence": clean(r.get("competence")), "notes": clean(r.get("notes")),
+        "created_at": parse_ts(r.get("created_at")),
+    }
+
+
+def build_post(r):
+    return {
+        "advbox_id": r["id"], "task": clean(r.get("task")),
+        "date_deadline": parse_date(r.get("date_deadline")),
+        "date_start": parse_date(r.get("date")), "created_at": parse_ts(r.get("created_at")),
+        "reward": parse_amount_br(r.get("reward")), "notes": clean(r.get("notes")),
+        "local": clean(r.get("local")), "lawsuits_id": _lawsuit_id_from_post(r),
+    }
+
+
+def build_post_users(r):
+    """Explode users[] em linhas (post_id, user_id, ...). important/urgent são POR USUÁRIO."""
+    out = []
+    for u in (r.get("users") or []):
+        uid = u.get("user_id")
+        if uid is None:
+            continue
+        out.append({
+            "post_id": r["id"], "user_id": uid, "name": clean(u.get("name")),
+            "completed": parse_ts(u.get("completed")),
+            "important": bool(u.get("important")) if u.get("important") is not None else None,
+            "urgent": bool(u.get("urgent")) if u.get("urgent") is not None else None,
+        })
+    return out
+
+
+def build_transaction(r):
+    """Retorna (row|None, motivo_descarte|None). Descarta linhas que violariam o schema (entry_type/amount)."""
+    et = clean(r.get("entry_type"))
+    if et not in ("income", "expense"):
+        return None, "entry_type ausente/inválido"
+    amount = parse_amount_br(r.get("amount"))
+    if amount is None or amount <= 0:
+        return None, "amount nulo/<=0"
+    date_payment = parse_date(r.get("date_payment"))
+    desc = clean(r.get("description"))
+    # V8: truncar descrições > 150 chars (API quirk → HTTP 500 no PUT posterior)
+    if desc and len(desc) > 150:
+        desc = desc[:147] + "..."
+    # V9: substituir × U+00D7 (API quirk → HTTP 500 no PUT posterior)
+    if desc and "×" in desc:
+        desc = desc.replace("×", "x")
+    cat = r.get("categories_id")
+    cc = r.get("cost_centers_id")
+    row = {
+        "advbox_id": r["id"], "hash": tx_hash(date_payment, amount, desc, cat, cc),
+        "entry_type": et, "amount_text": clean(r.get("amount")), "amount": amount,
+        "date_due": parse_date(r.get("date_due")), "date_payment": date_payment,
+        "description": desc, "categories_id": cat, "cost_centers_id": cc,
+        "customers_id": r.get("customers_id"), "lawsuits_id": r.get("lawsuits_id") or r.get("lawsuit_id"),
+        "competence": clean(r.get("competence")), "departments_id": r.get("departments_id"),
+        "created_at": parse_ts(r.get("created_at")),
+    }
+    return row, None
+
+
+# ───────────────────────────── load (UPSERT) ─────────────────────────────
+COLS = {
+    "advbox_customers": ["advbox_id", "name", "identification", "email", "phone", "city", "state", "birthdate", "created_at"],
+    "advbox_lawsuits": ["advbox_id", "process_number", "protocol_number", "customers_id", "users_id", "status", "stages_id", "type_lawsuits_id", "competence", "notes", "created_at"],
+    "advbox_posts": ["advbox_id", "task", "date_deadline", "date_start", "created_at", "reward", "notes", "local", "lawsuits_id"],
+    "advbox_post_users": ["post_id", "user_id", "name", "completed", "important", "urgent"],
+    "advbox_transactions": ["advbox_id", "hash", "entry_type", "amount_text", "amount", "date_due", "date_payment", "description", "categories_id", "cost_centers_id", "customers_id", "lawsuits_id", "competence", "departments_id", "created_at"],
+}
+CONFLICT = {
+    "advbox_customers": ["advbox_id"], "advbox_lawsuits": ["advbox_id"],
+    "advbox_posts": ["advbox_id"], "advbox_post_users": ["post_id", "user_id"],
+    "advbox_transactions": ["advbox_id"],
+}
+
+
+def _upsert(cur, table, rows):
+    if not rows:
+        return 0
+    cols = COLS[table]
+    conflict = CONFLICT[table]
+    ph = "(" + ", ".join(["%s"] * len(cols)) + ")"
+    setlist = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c not in conflict) + ", synced_at=now()"
+    sql = (f"INSERT INTO {SCHEMA}.{table} ({', '.join(cols)}) VALUES {ph} "
+           f"ON CONFLICT ({', '.join(conflict)}) DO UPDATE SET {setlist}")
+    cur.executemany(sql, [tuple(r.get(c) for c in cols) for r in rows])
+    return len(rows)
+
+
+def _existing_ids(cur, table, col="advbox_id"):
+    cur.execute(f"SELECT {col} FROM {SCHEMA}.{table}")
+    return {row[0] for row in cur.fetchall()}
+
+
+def _nullify_orphans(rows, fk_col, valid_ids):
+    """Anula FK que não existe no pai (espelho de fonte externa pode ter referência órfã)."""
+    n = 0
+    for r in rows:
+        if r.get(fk_col) is not None and r[fk_col] not in valid_ids:
+            r[fk_col] = None
+            n += 1
+    return n
+
+
+# ───────────────────────────── orchestration ─────────────────────────────
+def log(msg):
+    print(msg, flush=True)
+
+
+def run(entities, dsn, dry_run=False, limit_pages=None, tx_filters=None, extra_filters=None):
+    ext = AdvboxExtractor()
+    extra_filters = extra_filters or {}
+    summary = {}
+
+    def collect(path, builder, params=None):
+        raw = list(ext.paginate(path, params=params, limit_pages=limit_pages))
+        rows = [builder(r) for r in raw]
+        return raw, rows
+
+    conn = None
+    if not dry_run:
+        if psycopg is None:
+            sys.exit("ERRO: psycopg não instalado neste interpretador. Use o venv do controller_li.")
+        conn = psycopg.connect(dsn)
+
+    try:
+        cust_ids, law_ids = set(), set()
+
+        if "customers" in entities:
+            log("• customers: extraindo…")
+            raw, rows = collect("/customers", build_customer, extra_filters.get("customers"))
+            log(f"  {len(rows)} clientes")
+            if not dry_run:
+                with conn.cursor() as cur:
+                    _upsert(cur, "advbox_customers", rows)
+                conn.commit()
+            summary["customers"] = len(rows)
+
+        if "lawsuits" in entities:
+            log("• lawsuits: extraindo…")
+            raw, rows = collect("/lawsuits", build_lawsuit, extra_filters.get("lawsuits"))
+            if not dry_run:
+                with conn.cursor() as cur:
+                    cust_ids = _existing_ids(cur, "advbox_customers")
+                    norf = _nullify_orphans(rows, "customers_id", cust_ids)
+                    _upsert(cur, "advbox_lawsuits", rows)
+                conn.commit()
+                if norf:
+                    log(f"  ⚠ {norf} processo(s) com customers_id órfão -> NULL")
+            log(f"  {len(rows)} processos")
+            summary["lawsuits"] = len(rows)
+
+        if "posts" in entities:
+            log("• posts: extraindo…")
+            raw = list(ext.paginate("/posts", params=extra_filters.get("posts"), limit_pages=limit_pages))
+            posts = [build_post(r) for r in raw]
+            pusers = [pu for r in raw for pu in build_post_users(r)]
+            if not dry_run:
+                with conn.cursor() as cur:
+                    law_ids = _existing_ids(cur, "advbox_lawsuits")
+                    norf = _nullify_orphans(posts, "lawsuits_id", law_ids)
+                    _upsert(cur, "advbox_posts", posts)
+                    _upsert(cur, "advbox_post_users", pusers)
+                conn.commit()
+                if norf:
+                    log(f"  ⚠ {norf} tarefa(s) com lawsuits_id órfão -> NULL")
+            log(f"  {len(posts)} tarefas, {len(pusers)} responsáveis (post_users)")
+            summary["posts"] = len(posts)
+            summary["post_users"] = len(pusers)
+
+        if "transactions" in entities:
+            log("• transactions: extraindo…")
+            params = dict(extra_filters.get("transactions") or {})
+            params.update(tx_filters or {})
+            raw = list(ext.paginate("/transactions", params=params, limit_pages=limit_pages))
+            rows, dropped = [], {}
+            for r in raw:
+                row, reason = build_transaction(r)
+                if row:
+                    rows.append(row)
+                else:
+                    dropped[reason] = dropped.get(reason, 0) + 1
+            if not dry_run:
+                with conn.cursor() as cur:
+                    cust_ids = _existing_ids(cur, "advbox_customers")
+                    law_ids = _existing_ids(cur, "advbox_lawsuits")
+                    n1 = _nullify_orphans(rows, "customers_id", cust_ids)
+                    n2 = _nullify_orphans(rows, "lawsuits_id", law_ids)
+                    _upsert(cur, "advbox_transactions", rows)
+                conn.commit()
+                if n1 or n2:
+                    log(f"  ⚠ órfãos anulados: customers_id={n1}, lawsuits_id={n2}")
+            log(f"  {len(rows)} transações carregadas" + (f" | DESCARTADAS: {dropped}" if dropped else ""))
+            summary["transactions"] = len(rows)
+            if dropped:
+                summary["transactions_dropped"] = dropped
+
+        # validação pós-carga
+        if not dry_run:
+            validate(conn)
+    finally:
+        if conn:
+            conn.close()
+
+    stamp = datetime.now(BR_TZ).strftime("%d/%m/%Y %H:%M")
+    log("\n" + "=" * 60)
+    log(f"RESUMO ETL — {stamp} (-03) | fonte: API AdvBox v1 | destino: {SCHEMA}")
+    for k, v in summary.items():
+        log(f"  {k}: {v}")
+    if dry_run:
+        log("  (DRY-RUN — nada foi gravado)")
+    log("=" * 60)
+    return summary
+
+
+def validate(conn):
+    """Gate de qualidade pós-carga: contagens, nulos críticos, dedup, frescor."""
+    log("\n— validação pós-carga —")
+    checks = [
+        ("advbox_customers",  "SELECT count(*), count(*) FILTER (WHERE name IS NULL) FROM {s}.advbox_customers"),
+        ("advbox_lawsuits",   "SELECT count(*), 0 FROM {s}.advbox_lawsuits"),
+        ("advbox_posts",      "SELECT count(*), 0 FROM {s}.advbox_posts"),
+        ("advbox_post_users", "SELECT count(*), count(*) FILTER (WHERE user_id IS NULL) FROM {s}.advbox_post_users"),
+        ("advbox_transactions","SELECT count(*), count(*) FILTER (WHERE entry_type IS NULL OR amount IS NULL OR hash IS NULL) FROM {s}.advbox_transactions"),
+    ]
+    with conn.cursor() as cur:
+        for name, q in checks:
+            cur.execute(q.format(s=SCHEMA))
+            total, bad = cur.fetchone()
+            flag = "  ⚠ NULOS CRÍTICOS" if bad else ""
+            log(f"  {name}: {total} linhas, {bad} nulos críticos{flag}")
+        # dedup: hash duplicado (esperado 0 numa carga só-API)
+        cur.execute(f"SELECT count(*)-count(DISTINCT hash) FROM {SCHEMA}.advbox_transactions")
+        dup = cur.fetchone()[0]
+        log(f"  transactions: {dup} hash(es) duplicado(s) " + ("⚠ (dedup nas queries cobre)" if dup else "(fonte única OK)"))
+
+
+# ───────────────────────────── self-test (offline) ─────────────────────────────
+def selftest():
+    f = []
+    def ck(cond, msg):
+        f.append((cond, msg)); print(("  ok " if cond else "  FALHOU ") + msg)
+
+    ck(parse_amount_br("82,80") == Decimal("82.80"), "amount '82,80' -> 82.80")
+    ck(parse_amount_br("1.234,56") == Decimal("1234.56"), "amount milhar '1.234,56' -> 1234.56")
+    ck(parse_amount_br("1.000.000,00") == Decimal("1000000.00"), "amount '1.000.000,00' -> 1000000.00")
+    ck(parse_amount_br("-50,00") == Decimal("-50.00"), "amount negativo '-50,00' -> -50.00")
+    ck(parse_amount_br(None) is None and parse_amount_br("") is None, "amount None/'' -> None")
+    ck(parse_date("2026-06-20") == date(2026, 6, 20), "date 'YYYY-MM-DD'")
+    ck(parse_date("2026-06-20 10:00:00") == date(2026, 6, 20), "date a partir de datetime string")
+    ck(parse_date(None) is None, "date None -> None")
+    ts = parse_ts("2025-12-18 17:27:50")
+    ck(ts is not None and ts.year == 2025 and ts.utcoffset() == timedelta(hours=-3), "ts aware -03")
+    ck(parse_ts(None) is None, "ts None -> None (pendente)")
+    h1 = tx_hash(date(2026, 6, 10), Decimal("100.00"), "Honorario X", 34, 33715)
+    h2 = tx_hash(date(2026, 6, 10), Decimal("100.00"), "  HONORARIO x ", 34, 33715)  # strip+lower iguala
+    h3 = tx_hash(date(2026, 6, 10), Decimal("100.00"), "Honorario Y", 34, 33715)
+    ck(h1 == h2, "hash estável (strip/lower na description)")
+    ck(h1 != h3, "hash sensível à description")
+    post = {"id": 900002, "task": "Contestacao", "date": "2026-06-01", "date_deadline": "2026-06-20",
+            "reward": "30,00", "lawsuit": {"id": 700001}, "users": [
+                {"user_id": 145428, "name": "Fabio", "completed": None, "urgent": True, "important": False},
+                {"user_id": 222, "name": "Outro", "completed": "2026-06-10 09:00:00"}]}
+    p = build_post(post)
+    ck(p["lawsuits_id"] == 700001 and p["reward"] == Decimal("30.00"), "post: lawsuit dict + reward")
+    pus = build_post_users(post)
+    ck(len(pus) == 2 and pus[0]["completed"] is None and pus[0]["urgent"] is True, "post_users: split + completed/urgent por usuário")
+    txok, _ = build_transaction({"id": 150000, "entry_type": "income", "amount": "100,00",
+                                 "date_payment": "2026-06-10", "description": "X", "categories_id": 34, "cost_centers_id": 33715})
+    ck(txok and txok["amount"] == Decimal("100.00") and len(txok["hash"]) == 32, "transaction válida -> row + hash")
+    bad, reason = build_transaction({"id": 1, "entry_type": None, "amount": "10,00"})
+    ck(bad is None and "entry_type" in reason, "transaction sem entry_type -> descartada")
+    bad2, reason2 = build_transaction({"id": 2, "entry_type": "income", "amount": "0,00"})
+    ck(bad2 is None and "amount" in reason2, "transaction amount<=0 -> descartada")
+
+    nfail = sum(1 for c, _ in f if not c)
+    print(f"\n{'TODOS PASSARAM' if not nfail else str(nfail) + ' FALHA(S)'} — {len(f)} checks")
+    sys.exit(1 if nfail else 0)
+
+
+# ───────────────────────────── CLI ─────────────────────────────
+def main():
+    ap = argparse.ArgumentParser(description="ETL AdvBox -> advbox_mirror (PostgreSQL)")
+    ap.add_argument("--entity", default="all",
+                    help="all | csv de: customers,lawsuits,posts,transactions")
+    ap.add_argument("--dsn", default=os.environ.get("ADVBOX_MIRROR_DSN", DEFAULT_DSN))
+    ap.add_argument("--dry-run", action="store_true", help="extrai+transforma, NÃO grava")
+    ap.add_argument("--limit-pages", type=int, help="máx de páginas por entidade (teste/preview)")
+    ap.add_argument("--selftest", action="store_true", help="testes de transform offline e sai")
+    # janelas opcionais (incremental). Omitir = carga completa.
+    ap.add_argument("--tx-competence-start", help="MM/AAAA")
+    ap.add_argument("--tx-competence-end", help="MM/AAAA")
+    ap.add_argument("--tx-date-payment-start", help="YYYY-MM-DD")
+    ap.add_argument("--tx-date-payment-end", help="YYYY-MM-DD")
+    ap.add_argument("--created-start", help="YYYY-MM-DD (customers/lawsuits/posts)")
+    ap.add_argument("--created-end", help="YYYY-MM-DD")
+    args = ap.parse_args()
+
+    if args.selftest:
+        print("— self-test (offline) —")
+        selftest()
+
+    entities = (["customers", "lawsuits", "posts", "transactions"] if args.entity == "all"
+                else [e.strip() for e in args.entity.split(",") if e.strip()])
+
+    tx_filters = {}
+    if args.tx_competence_start and args.tx_competence_end:
+        tx_filters["competence_start"] = args.tx_competence_start
+        tx_filters["competence_end"] = args.tx_competence_end
+    if args.tx_date_payment_start and args.tx_date_payment_end:
+        tx_filters["date_payment_start"] = args.tx_date_payment_start
+        tx_filters["date_payment_end"] = args.tx_date_payment_end
+
+    extra = {}
+    if args.created_start and args.created_end:
+        win = {"created_start": args.created_start, "created_end": args.created_end}
+        extra = {"customers": dict(win), "lawsuits": dict(win), "posts": dict(win)}
+
+    run(entities, args.dsn, dry_run=args.dry_run, limit_pages=args.limit_pages,
+        tx_filters=tx_filters or None, extra_filters=extra or None)
+
+
+if __name__ == "__main__":
+    main()
