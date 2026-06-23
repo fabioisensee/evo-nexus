@@ -38,6 +38,7 @@ CREATE TABLE advbox_customers (
     identification  TEXT,                                     -- CPF/CNPJ (pode repetir; não é único)
     email           TEXT,
     phone           TEXT,
+    cellphone       TEXT,                                     -- Fase 3.2: celular primário (priorizado sobre phone no ingest CRM para matching E.164)
     city            TEXT,
     state           CHAR(2),                                  -- UF
     birthdate       DATE,
@@ -75,6 +76,12 @@ CREATE TABLE advbox_lawsuits (
     notes             TEXT,
     created_at        TIMESTAMPTZ,
     synced_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Fase 3.2: campos humanizados para o ingest CRM (GAP 2 do ADR)
+    lawsuit_group     TEXT,                                   -- grupo de atuação (campo "group" da API — "CÍVEL", "ADMINISTRATIVO", etc.)
+    lawsuit_type      TEXT,                                   -- tipo humanizado longo (campo "type" da API)
+    stage             TEXT,                                   -- fase processual humanizada (campo "stage" da API)
+    responsible       TEXT,                                   -- nome do responsável (campo "responsible" — diferente de users_id que é ID)
+    status_closure    TIMESTAMPTZ,                            -- timestamp de encerramento (NULL=ativo). NÃO é booleano: é a data/hora do encerramento.
     CONSTRAINT fk_lawsuits_customer
         FOREIGN KEY (customers_id) REFERENCES advbox_customers (advbox_id)
         ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED
@@ -88,6 +95,37 @@ CREATE INDEX ix_lawsuits_customer       ON advbox_lawsuits (customers_id);
 CREATE INDEX ix_lawsuits_user           ON advbox_lawsuits (users_id);
 CREATE INDEX ix_lawsuits_status         ON advbox_lawsuits (status);
 CREATE INDEX ix_lawsuits_process_number ON advbox_lawsuits (process_number);
+
+-- -----------------------------------------------------------------------------
+-- 2b) advbox_lawsuit_customers — vínculo N:N processo↔cliente (litisconsórcio)
+-- Tabela de junção: 1 processo pode ter N clientes e 1 cliente pode estar em N processos.
+-- is_primary = 1º item do array customers[] da API /lawsuits = CONVENÇÃO de parte principal,
+-- NÃO é verdade jurídica garantida (a ordem do array não é certificada pela API AdvBox).
+-- A junção é a fonte canônica do vínculo; customers_id escalar em advbox_lawsuits é best-effort.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS advbox_lawsuit_customers (
+    lawsuit_advbox_id   BIGINT      NOT NULL,
+    customer_advbox_id  BIGINT      NOT NULL,
+    is_primary          BOOLEAN     NOT NULL DEFAULT false,  -- 1º do array customers[] = parte principal
+    synced_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (lawsuit_advbox_id, customer_advbox_id),
+    CONSTRAINT fk_lc_lawsuit
+        FOREIGN KEY (lawsuit_advbox_id)  REFERENCES advbox_lawsuits  (advbox_id)
+        ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT fk_lc_customer
+        FOREIGN KEY (customer_advbox_id) REFERENCES advbox_customers (advbox_id)
+        ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);
+
+COMMENT ON TABLE advbox_lawsuit_customers IS
+'Vínculo N:N processo↔cliente (litisconsórcio). Fonte canônica do relacionamento cliente-processo. '
+'is_primary = convenção (1º do array customers[] da API /lawsuits) — NÃO é verdade jurídica: '
+'a ordem do array não é garantida pela API AdvBox. '
+'O campo escalar advbox_lawsuits.customers_id é best-effort (customers[0] se espelhado) e pode '
+'ficar NULL se a parte principal não estiver espelhada em advbox_customers.';
+
+CREATE INDEX ix_lc_customer ON advbox_lawsuit_customers (customer_advbox_id);
+CREATE INDEX ix_lc_lawsuit  ON advbox_lawsuit_customers (lawsuit_advbox_id);
 
 -- -----------------------------------------------------------------------------
 -- 3) advbox_posts — tarefas/prazos

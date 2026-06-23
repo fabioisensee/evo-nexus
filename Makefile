@@ -104,6 +104,9 @@ li-movements:       ## 🔄 LI: Movements sync semanal — movimentações proce
 li-healthcheck:     ## 🩺 LI: Health-check sync PG + auto-cura (09:00/15:00/21:00)
 	$(PYTHON) $(ADW_DIR)/custom/li_sync_healthcheck.py
 
+li-shadow:          ## 🔬 LI: Shadow Paridade Fase 3.3 — ETL+shadow+historico (06:00 diario; desligar apos corte)
+	$(PYTHON) $(ADW_DIR)/custom/li_shadow_paridade.py
+
 # ── Jarvis (assistente pessoal) ──────────
 
 JARVIS_PID := /tmp/jarvis_bot.pid

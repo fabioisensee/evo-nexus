@@ -221,21 +221,63 @@ def build_customer(r):
     return {
         "advbox_id": r["id"], "name": clean(r.get("name")) or "(sem nome)",
         "identification": clean(r.get("identification")), "email": clean(r.get("email")),
-        "phone": clean(r.get("phone")), "city": clean(r.get("city")),
+        "phone": clean(r.get("phone")),
+        # Fase 3.2: cellphone é o campo primário para matching E.164 (priorizado sobre phone no ingest CRM)
+        "cellphone": clean(r.get("cellphone")),
+        "city": clean(r.get("city")),
         "state": norm_state(r.get("state")), "birthdate": parse_date(r.get("birthdate")),
         "created_at": parse_ts(r.get("created_at")),
     }
 
 
+def _primary_customer_id(r):
+    """Retorna o customer_id do 1º elemento de customers[] (parte principal — convenção, não verdade jurídica).
+    None se a lista estiver vazia ou o campo ausente. Corrige D-a: r.get('customers_id') era inexistente."""
+    custs = r.get("customers") or []
+    return custs[0].get("customer_id") if custs else None
+
+
 def build_lawsuit(r):
+    # status_closure: timestamp de encerramento (string "YYYY-MM-DD HH:MM:SS") ou null se ativo.
+    # NÃO é booleano — é a data/hora do encerramento. parse_ts converte para TIMESTAMPTZ.
+    # type_lawsuit_id (sem 's') é o campo correto na API; type_lawsuits_id é o campo legado do schema.
     return {
         "advbox_id": r["id"], "process_number": clean(r.get("process_number")),
-        "protocol_number": clean(r.get("protocol_number")), "customers_id": r.get("customers_id"),
+        "protocol_number": clean(r.get("protocol_number")),
+        # customers_id = parte principal (customers[0]) — best-effort; junção é a fonte canônica.
+        # Corrige D-a: campo 'customers_id' não existe na raiz do registro de /lawsuits.
+        "customers_id": _primary_customer_id(r),
         "users_id": r.get("users_id"), "status": clean(r.get("status")),
-        "stages_id": r.get("stages_id"), "type_lawsuits_id": r.get("type_lawsuits_id"),
+        "stages_id": r.get("stages_id"),
+        # type_lawsuits_id: ID numérico legado (mantido para compatibilidade)
+        "type_lawsuits_id": r.get("type_lawsuits_id") or r.get("type_lawsuit_id"),
         "competence": clean(r.get("competence")), "notes": clean(r.get("notes")),
         "created_at": parse_ts(r.get("created_at")),
+        # Fase 3.2 — campos humanizados para o ingest CRM (GAP 2)
+        "lawsuit_group": clean(r.get("group")),        # "CÍVEL", "ADMINISTRATIVO", etc.
+        "lawsuit_type":  clean(r.get("type")),         # tipo humanizado longo
+        "stage":         clean(r.get("stage")),        # fase processual humanizada
+        "responsible":   clean(r.get("responsible")),  # nome do responsável
+        "status_closure": parse_ts(r.get("status_closure")),  # NULL=ativo, timestamp=encerrado
     }
+
+
+def build_lawsuit_customers(r):
+    """Explode customers[] em linhas da junção (lawsuit_advbox_id, customer_advbox_id, is_primary).
+    is_primary = True apenas para o 1º item (convenção, não verdade jurídica).
+    Deduplica por customer_id (mesmo padrão de build_post_users)."""
+    out, seen = [], set()
+    for i, c in enumerate(r.get("customers") or []):
+        cid = c.get("customer_id")
+        if cid is None or cid in seen:
+            continue
+        seen.add(cid)
+        out.append({
+            "lawsuit_advbox_id": r["id"],
+            "customer_advbox_id": cid,
+            "is_primary": i == 0,
+        })
+    return out
 
 
 def build_post(r):
@@ -309,14 +351,16 @@ def build_transaction(r):
 
 # ───────────────────────────── load (UPSERT) ─────────────────────────────
 COLS = {
-    "advbox_customers": ["advbox_id", "name", "identification", "email", "phone", "city", "state", "birthdate", "created_at"],
-    "advbox_lawsuits": ["advbox_id", "process_number", "protocol_number", "customers_id", "users_id", "status", "stages_id", "type_lawsuits_id", "competence", "notes", "created_at"],
+    "advbox_customers": ["advbox_id", "name", "identification", "email", "phone", "cellphone", "city", "state", "birthdate", "created_at"],
+    "advbox_lawsuits": ["advbox_id", "process_number", "protocol_number", "customers_id", "users_id", "status", "stages_id", "type_lawsuits_id", "competence", "notes", "created_at", "lawsuit_group", "lawsuit_type", "stage", "responsible", "status_closure"],
+    "advbox_lawsuit_customers": ["lawsuit_advbox_id", "customer_advbox_id", "is_primary"],
     "advbox_posts": ["advbox_id", "task", "date_deadline", "date_start", "created_at", "reward", "notes", "local", "lawsuits_id"],
     "advbox_post_users": ["post_id", "user_id", "name", "completed", "important", "urgent"],
     "advbox_transactions": ["advbox_id", "hash", "entry_type", "amount_text", "amount", "date_due", "date_payment", "description", "categories_id", "cost_centers_id", "customers_id", "lawsuits_id", "competence", "departments_id", "created_at"],
 }
 CONFLICT = {
     "advbox_customers": ["advbox_id"], "advbox_lawsuits": ["advbox_id"],
+    "advbox_lawsuit_customers": ["lawsuit_advbox_id", "customer_advbox_id"],
     "advbox_posts": ["advbox_id"], "advbox_post_users": ["post_id", "user_id"],
     "advbox_transactions": ["advbox_id"],
 }
@@ -406,9 +450,19 @@ def run(entities, dsn, dry_run=False, limit_pages=None, tx_filters=None, extra_f
                     cust_ids = _existing_ids(cur, "advbox_customers")
                     norf = _nullify_orphans(rows, "customers_id", cust_ids)
                     _upsert(cur, "advbox_lawsuits", rows)
+                    # Patch 3: carregar junção N:N processo↔cliente.
+                    # cust_ids já lido acima — não re-query (refinamento #3).
+                    # customers_id escalar é best-effort; a junção é a fonte canônica do vínculo.
+                    links = [lk for ls in raw for lk in build_lawsuit_customers(ls)]
+                    valid = [lk for lk in links if lk["customer_advbox_id"] in cust_ids]
+                    orf_links = len(links) - len(valid)
+                    _upsert(cur, "advbox_lawsuit_customers", valid)
                 conn.commit()
                 if norf:
                     log(f"  ⚠ {norf} processo(s) com customers_id órfão -> NULL")
+                if orf_links:
+                    log(f"  ⚠ {orf_links} vínculo(s) processo↔cliente órfão estrutural (cliente não espelhado) — descartados")
+                summary["lawsuit_customers"] = len(valid)
             log(f"  {len(rows)} processos")
             summary["lawsuits"] = len(rows)
 
@@ -538,6 +592,24 @@ def selftest():
     ck(bad is None and "entry_type" in reason, "transaction sem entry_type -> descartada")
     bad2, reason2 = build_transaction({"id": 2, "entry_type": "income", "amount": "0,00"})
     ck(bad2 is None and "amount" in reason2, "transaction amount<=0 -> descartada")
+
+    # build_lawsuit_customers
+    lawsuit_2cust = {"id": 999001, "customers": [
+        {"customer_id": 100}, {"customer_id": 200}, {"customer_id": 100}  # 100 duplicado -> dedup
+    ]}
+    lc = build_lawsuit_customers(lawsuit_2cust)
+    ck(len(lc) == 2, "lawsuit_customers: 3 entradas (1 dup) -> 2 linhas dedupadas")
+    ck(lc[0]["is_primary"] is True and lc[1]["is_primary"] is False, "lawsuit_customers: is_primary só no 1º")
+    ck(lc[0]["customer_advbox_id"] == 100 and lc[1]["customer_advbox_id"] == 200, "lawsuit_customers: customer_ids corretos")
+    lawsuit_empty = {"id": 999002, "customers": []}
+    lc_empty = build_lawsuit_customers(lawsuit_empty)
+    ck(lc_empty == [], "lawsuit_customers: customers[] vazio -> []")
+    lawsuit_none = {"id": 999003}
+    ck(build_lawsuit_customers(lawsuit_none) == [], "lawsuit_customers: campo customers ausente -> []")
+    # _primary_customer_id
+    ck(_primary_customer_id({"customers": [{"customer_id": 42}]}) == 42, "_primary_customer_id: retorna id do 1º")
+    ck(_primary_customer_id({"customers": []}) is None, "_primary_customer_id: lista vazia -> None")
+    ck(_primary_customer_id({}) is None, "_primary_customer_id: campo ausente -> None")
 
     nfail = sum(1 for c, _ in f if not c)
     print(f"\n{'TODOS PASSARAM' if not nfail else str(nfail) + ' FALHA(S)'} — {len(f)} checks")
