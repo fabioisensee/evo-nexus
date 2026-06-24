@@ -8,7 +8,7 @@ import {
   Brain, Plug, DollarSign, FolderOpen, Cpu,
   Monitor, Users, ScrollText, LogOut, Menu, X, Shield, BookOpen, Library, Database,
   ArrowUpCircle, ChevronDown, Webhook, HardDriveDownload, Settings, Share2, Heart, Target, Ticket, Activity, Package,
-  Puzzle, Terminal,
+  Puzzle, Terminal, GitMerge,
 } from 'lucide-react'
 import {
   getAllPluginSidebarGroups,
@@ -74,6 +74,8 @@ const navGroups: NavGroup[] = [
       { to: '/mempalace', labelKey: 'mempalace', icon: Library, resource: 'mempalace' },
       { to: '/knowledge', labelKey: 'knowledge', icon: Database, resource: 'knowledge' },
       { to: '/costs', labelKey: 'costs', icon: DollarSign, resource: 'costs' },
+      { to: '/conciliacao', labelKey: 'conciliacao', icon: GitMerge, resource: null },
+      { to: '/contratos', labelKey: 'contratos', icon: FileText, resource: null },
     ],
   },
   {

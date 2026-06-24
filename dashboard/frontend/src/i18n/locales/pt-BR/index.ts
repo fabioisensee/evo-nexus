@@ -203,6 +203,8 @@ const translations = {
       updateAvailable: 'Atualização disponível: v{{version}}',
       plugins: 'Plugins',
       mcpServers: 'MCP Servers',
+      conciliacao: 'Conciliação LI',
+      contratos: 'Contratos LI',
     },
 
     login: {
