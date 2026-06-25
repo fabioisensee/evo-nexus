@@ -58,7 +58,6 @@ const KnowledgeBrowse = lazyDefault(() => import('./pages/Knowledge/Browse'))
 const KnowledgeSearch = lazyDefault(() => import('./pages/Knowledge/Search'))
 const KnowledgeApiKeys = lazyDefault(() => import('./pages/Knowledge/ApiKeys'))
 const Conciliacao = lazyDefault(() => import('./pages/Conciliacao'))
-const Contratos = lazyDefault(() => import('./pages/Contratos'))
 
 function FullPageRoute({
   locationKey,
@@ -269,7 +268,6 @@ function AppContent() {
               {hasPermission('workspace', 'manage') && <Route path="/shares" element={<ShareLinks />} />}
               <Route path="/goals" element={<Goals />} />
               <Route path="/conciliacao" element={<Conciliacao />} />
-              <Route path="/contratos" element={<Contratos />} />
               <Route path="/plugins" element={<Plugins />} />
               <Route path="/plugins/:slug" element={<PluginDetail />} />
               <Route path="/mcp-servers" element={<McpServers />} />

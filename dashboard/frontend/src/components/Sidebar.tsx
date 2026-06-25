@@ -75,7 +75,6 @@ const navGroups: NavGroup[] = [
       { to: '/knowledge', labelKey: 'knowledge', icon: Database, resource: 'knowledge' },
       { to: '/costs', labelKey: 'costs', icon: DollarSign, resource: 'costs' },
       { to: '/conciliacao', labelKey: 'conciliacao', icon: GitMerge, resource: null },
-      { to: '/contratos', labelKey: 'contratos', icon: FileText, resource: null },
     ],
   },
   {

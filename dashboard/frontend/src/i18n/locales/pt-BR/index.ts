@@ -204,7 +204,6 @@ const translations = {
       plugins: 'Plugins',
       mcpServers: 'MCP Servers',
       conciliacao: 'Conciliação LI',
-      contratos: 'Contratos LI',
     },
 
     login: {
