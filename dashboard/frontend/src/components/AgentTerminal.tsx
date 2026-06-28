@@ -71,7 +71,7 @@ const CC_WEB_WS = override
     ? `ws://${hostname}:32352`
     : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/terminal`
 
-type Status = 'connecting' | 'ready' | 'starting' | 'running' | 'error' | 'exited'
+type Status = 'connecting' | 'ready' | 'starting' | 'running' | 'error' | 'exited' | 'reconnecting'
 
 export default function AgentTerminal({ agent, sessionId: externalSessionId, workingDir, accentColor = '#00FFA7' }: AgentTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -80,6 +80,9 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
   const wsRef = useRef<WebSocket | null>(null)
   const sessionIdRef = useRef<string | null>(null)
   const pingRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const reconnectDelayRef = useRef<number>(1000)
+  const mountedRef = useRef<boolean>(false)
   const [status, setStatus] = useState<Status>('connecting')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
@@ -180,6 +183,7 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
 
   // Connect / start session for this agent
   useEffect(() => {
+    mountedRef.current = true
     let cancelled = false
     const term = termRef.current
     if (!term) return
@@ -214,13 +218,14 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
           alreadyActive = !!data.session?.active
         }
       } catch (e: any) {
-        if (cancelled) return
+        if (!mountedRef.current) return
         setStatus('error')
         setErrorMsg(`Could not reach terminal-server at ${CC_WEB_HTTP}. Is it running?`)
+        scheduleReconnect(reconnectDelayRef.current)
         return
       }
 
-      if (cancelled) return
+      if (cancelled || !mountedRef.current) return
       sessionIdRef.current = sessionId
 
       // 2) Open WS
@@ -228,11 +233,12 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
       wsRef.current = ws
 
       ws.onopen = () => {
+        reconnectDelayRef.current = 1000
         ws.send(JSON.stringify({ type: 'join_session', sessionId }))
       }
 
       ws.onmessage = (ev) => {
-        if (cancelled) return
+        if (!mountedRef.current) return
         let msg: any
         try { msg = JSON.parse(ev.data) } catch { return }
 
@@ -304,7 +310,7 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
       }
 
       ws.onerror = () => {
-        if (cancelled) return
+        if (!mountedRef.current) return
         setStatus('error')
         setErrorMsg('WebSocket error')
       }
@@ -314,6 +320,12 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
           clearInterval(pingRef.current)
           pingRef.current = null
         }
+        // Reconnect with exponential backoff — same pattern as useGlobalNotifications
+        if (!mountedRef.current) return
+        setStatus('reconnecting')
+        const delay = Math.min(reconnectDelayRef.current, 30000)
+        reconnectDelayRef.current = Math.min(delay * 2, 30000)
+        scheduleReconnect(delay)
       }
 
       // Keepalive
@@ -324,15 +336,39 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
       }, 25000)
     }
 
+    // Health-probe the terminal-server before reopening the WS on reconnect.
+    // If the server is down we back off to 30s without ever opening a WS,
+    // cutting console noise — identical to the strategy in useGlobalNotifications.
+    function scheduleReconnect(delay: number) {
+      if (!mountedRef.current) return
+      reconnectTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current) return
+        fetch(`${CC_WEB_HTTP}/api/health`)
+          .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`) })
+          .then(() => { if (mountedRef.current) run() })
+          .catch(() => {
+            // Server still down — back off to max and retry
+            reconnectDelayRef.current = 30000
+            scheduleReconnect(30000)
+          })
+      }, delay)
+    }
+
     run()
 
     return () => {
+      mountedRef.current = false
       cancelled = true
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
       if (pingRef.current) {
         clearInterval(pingRef.current)
         pingRef.current = null
       }
       if (wsRef.current) {
+        wsRef.current.onclose = null  // prevent reconnect from firing on deliberate close
         try { wsRef.current.close() } catch {}
         wsRef.current = null
       }
@@ -342,18 +378,19 @@ export default function AgentTerminal({ agent, sessionId: externalSessionId, wor
   const statusDotColor =
     status === 'running'
       ? accentColor
-      : status === 'starting' || status === 'connecting'
+      : status === 'starting' || status === 'connecting' || status === 'reconnecting'
       ? '#F59E0B'
       : status === 'error'
       ? '#ef4444'
       : '#4b5563'
 
   const statusLabel =
-    status === 'connecting' ? 'connecting…' :
-    status === 'starting'   ? 'starting…' :
-    status === 'running'    ? 'live' :
-    status === 'error'      ? 'error' :
-    status === 'exited'     ? 'exited' : ''
+    status === 'connecting'   ? 'connecting…' :
+    status === 'reconnecting' ? 'reconnecting…' :
+    status === 'starting'     ? 'starting…' :
+    status === 'running'      ? 'live' :
+    status === 'error'        ? 'error' :
+    status === 'exited'       ? 'exited' : ''
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden">

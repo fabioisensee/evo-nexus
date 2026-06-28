@@ -76,7 +76,7 @@ type AssistantBlock =
   | { type: 'thinking'; text: string }
   | { type: 'tool_use'; toolName: string; toolId: string; input: string; result?: string; done?: boolean; subagentType?: string; subagentStatus?: string; subagentSummary?: string; subagentTools?: Array<{ toolName: string; input: string; toolUseId: string; ts: number }> }
 
-type Status = 'idle' | 'connecting' | 'running' | 'error'
+type Status = 'idle' | 'connecting' | 'running' | 'error' | 'reconnecting'
 
 export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', externalLoading = false, externalError = null, onPendingCountChange, onNeedsAttention, workingDir: _workingDir, threadTicketId: _threadTicketId, onTurnCompleted }: AgentChatProps) {
   const { dismissBySession } = useNotifications()
@@ -104,6 +104,9 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const pingRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const reconnectDelayRef = useRef<number>(1000)
+  const mountedRef = useRef<boolean>(false)
   const dragCounterRef = useRef(0)
   const subagentToolRef = useRef<{ toolName: string; toolUseId: string; input: string; parentToolUseId: string } | null>(null)
 
@@ -134,166 +137,205 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
   useEffect(() => {
     if (!sessionId) return
 
-    setStatus('connecting')
-    setErrorMsg(null)
+    mountedRef.current = true
     let cancelled = false
-    let ws: WebSocket | null = null
 
-    ;(async () => {
-      // 1) HTTP preflight — fails fast on ECONNREFUSED so we can show a real error
-      //    instead of hanging in 'connecting' forever (same pattern as AgentTerminal).
-      try {
-        const res = await fetch(`${TS_HTTP}/api/health`)
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      } catch {
-        if (cancelled) return
-        setStatus('error')
-        setErrorMsg(`Could not reach terminal-server at ${TS_HTTP}. Is it running?`)
-        return
-      }
-      if (cancelled) return
+    // Health-probe before reopening WS on reconnect — cuts console noise when
+    // the terminal-server is down, identical to the strategy in useGlobalNotifications.
+    function scheduleReconnect(delay: number) {
+      if (!mountedRef.current) return
+      reconnectTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current) return
+        fetch(`${TS_HTTP}/api/health`)
+          .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`) })
+          .then(() => { if (mountedRef.current) connect() })
+          .catch(() => {
+            // Server still down — back off to max and retry
+            reconnectDelayRef.current = 30000
+            scheduleReconnect(30000)
+          })
+      }, delay)
+    }
 
-      // 2) Open WS
-      ws = new WebSocket(`${TS_WS}/ws`)
-      wsRef.current = ws
+    function connect() {
+      if (!mountedRef.current) return
+      setStatus('connecting')
+      setErrorMsg(null)
 
-      ws.onopen = () => {
-        ws!.send(JSON.stringify({ type: 'join_session', sessionId }))
-        setStatus('idle')
-      }
+      ;(async () => {
+        // 1) HTTP preflight — fails fast on ECONNREFUSED so we can show a real error
+        //    instead of hanging in 'connecting' forever (same pattern as AgentTerminal).
+        try {
+          const res = await fetch(`${TS_HTTP}/api/health`)
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        } catch {
+          if (!mountedRef.current) return
+          setStatus('error')
+          setErrorMsg(`Could not reach terminal-server at ${TS_HTTP}. Is it running?`)
+          scheduleReconnect(reconnectDelayRef.current)
+          return
+        }
+        if (cancelled || !mountedRef.current) return
 
-      ws.onmessage = (ev) => {
-        if (cancelled) return
-        let msg: any
-        try { msg = JSON.parse(ev.data) } catch { return }
+        // 2) Open WS
+        const ws = new WebSocket(`${TS_WS}/ws`)
+        wsRef.current = ws
 
-        switch (msg.type) {
-          case 'session_joined':
-            // Restore chat history from server — preserve uuid from each message
-            if (msg.chatHistory && msg.chatHistory.length > 0) {
-              setMessages(msg.chatHistory.map((m: any) => ({
-                ...m,
-                uuid: m.uuid,
-                streaming: false,
-              })))
-              scrollToBottom()
-            }
-            // Restore ticket binding (Feature 1.3)
-            setTicketId(msg.ticketId || null)
-            break
+        ws.onopen = () => {
+          reconnectDelayRef.current = 1000
+          ws!.send(JSON.stringify({ type: 'join_session', sessionId }))
+          setStatus('idle')
+        }
 
-          case 'chat_history':
-            // Fallback history restore
-            if (msg.messages?.length > 0) {
-              setMessages(msg.messages.map((m: any) => ({ ...m, streaming: false })))
-              scrollToBottom()
-            }
-            break
+        ws.onmessage = (ev) => {
+          if (!mountedRef.current) return
+          let msg: any
+          try { msg = JSON.parse(ev.data) } catch { return }
 
-          case 'chat_event':
-            handleChatEvent(msg.event || msg)
-            break
-
-          case 'ticket_bound':
-            if (msg.ticketId) {
-              setTicketId(msg.ticketId)
-            }
-            break
-
-          case 'permission_request':
-            if (msg.requestId) {
-              setPendingApprovals(prev => [...prev, {
-                requestId: msg.requestId,
-                toolName: msg.toolName,
-                input: msg.input || {},
-                title: msg.title || null,
-                description: msg.description || null,
-                createdAt: Date.now(),
-              }])
-              // Request OS notification permission silently on first request
-              if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-                Notification.requestPermission().catch(() => {})
+          switch (msg.type) {
+            case 'session_joined':
+              // Restore chat history from server — preserve uuid from each message
+              if (msg.chatHistory && msg.chatHistory.length > 0) {
+                setMessages(msg.chatHistory.map((m: any) => ({
+                  ...m,
+                  uuid: m.uuid,
+                  streaming: false,
+                })))
+                scrollToBottom()
               }
-              // Fire OS notification when tab is hidden and notifications are enabled
-              if (
-                document.hidden &&
-                typeof Notification !== 'undefined' &&
-                Notification.permission === 'granted' &&
-                localStorage.getItem('evonexus.notifications.enabled') !== 'false'
-              ) {
-                try {
-                  const n = new Notification(`Agent @${agent} is waiting for your approval`, {
-                    body: msg.title || msg.toolName || 'Permission request',
-                    icon: '/favicon.ico',
-                    tag: `approval-${msg.requestId}`,
-                  })
-                  n.onclick = () => { window.focus() }
-                } catch {
-                  // Notification API unavailable (e.g. Firefox private mode) — no-op
+              // Restore ticket binding (Feature 1.3)
+              setTicketId(msg.ticketId || null)
+              break
+
+            case 'chat_history':
+              // Fallback history restore
+              if (msg.messages?.length > 0) {
+                setMessages(msg.messages.map((m: any) => ({ ...m, streaming: false })))
+                scrollToBottom()
+              }
+              break
+
+            case 'chat_event':
+              handleChatEvent(msg.event || msg)
+              break
+
+            case 'ticket_bound':
+              if (msg.ticketId) {
+                setTicketId(msg.ticketId)
+              }
+              break
+
+            case 'permission_request':
+              if (msg.requestId) {
+                setPendingApprovals(prev => [...prev, {
+                  requestId: msg.requestId,
+                  toolName: msg.toolName,
+                  input: msg.input || {},
+                  title: msg.title || null,
+                  description: msg.description || null,
+                  createdAt: Date.now(),
+                }])
+                // Request OS notification permission silently on first request
+                if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                  Notification.requestPermission().catch(() => {})
+                }
+                // Fire OS notification when tab is hidden and notifications are enabled
+                if (
+                  document.hidden &&
+                  typeof Notification !== 'undefined' &&
+                  Notification.permission === 'granted' &&
+                  localStorage.getItem('evonexus.notifications.enabled') !== 'false'
+                ) {
+                  try {
+                    const n = new Notification(`Agent @${agent} is waiting for your approval`, {
+                      body: msg.title || msg.toolName || 'Permission request',
+                      icon: '/favicon.ico',
+                      tag: `approval-${msg.requestId}`,
+                    })
+                    n.onclick = () => { window.focus() }
+                  } catch {
+                    // Notification API unavailable (e.g. Firefox private mode) — no-op
+                  }
                 }
               }
-            }
-            break
+              break
 
-          case 'chat_error':
-            setStatus('error')
-            setIsThinking(false)
-            setPendingApprovals([])
-            setErrorMsg(msg.message || 'Unknown error')
-            setMessages(prev => [...prev, { role: 'system', text: `Error: ${msg.message}`, ts: Date.now() }])
-            break
+            case 'chat_error':
+              setStatus('error')
+              setIsThinking(false)
+              setPendingApprovals([])
+              setErrorMsg(msg.message || 'Unknown error')
+              setMessages(prev => [...prev, { role: 'system', text: `Error: ${msg.message}`, ts: Date.now() }])
+              break
 
-          case 'chat_complete':
-            setStatus('idle')
-            setIsThinking(false)
-            setPendingApprovals([])
-            // Signal unread response when user is in another tab
-            if (document.hidden && sessionId && onNeedsAttention) {
-              onNeedsAttention(sessionId)
-            }
-            // Thread-mode: fire turn-completed (Option D summary trigger)
-            if (onTurnCompleted) {
-              onTurnCompleted()
-            }
-            setMessages(prev => {
-              const copy = [...prev]
-              for (let i = copy.length - 1; i >= 0; i--) {
-                if (copy[i].role === 'assistant') {
-                  copy[i] = { ...copy[i], streaming: false } as any
-                  break
-                }
+            case 'chat_complete':
+              setStatus('idle')
+              setIsThinking(false)
+              setPendingApprovals([])
+              // Signal unread response when user is in another tab
+              if (document.hidden && sessionId && onNeedsAttention) {
+                onNeedsAttention(sessionId)
               }
-              return copy
-            })
-            break
+              // Thread-mode: fire turn-completed (Option D summary trigger)
+              if (onTurnCompleted) {
+                onTurnCompleted()
+              }
+              setMessages(prev => {
+                const copy = [...prev]
+                for (let i = copy.length - 1; i >= 0; i--) {
+                  if (copy[i].role === 'assistant') {
+                    copy[i] = { ...copy[i], streaming: false } as any
+                    break
+                  }
+                }
+                return copy
+              })
+              break
 
-          case 'pong':
-            break
+            case 'pong':
+              break
+          }
         }
-      }
 
-      ws.onerror = () => {
-        if (cancelled) return
-        setStatus('error')
-        setErrorMsg('WebSocket error')
-      }
-
-      ws.onclose = () => {
-        if (pingRef.current) { clearInterval(pingRef.current); pingRef.current = null }
-      }
-
-      pingRef.current = setInterval(() => {
-        if (ws!.readyState === WebSocket.OPEN) {
-          ws!.send(JSON.stringify({ type: 'ping' }))
+        ws.onerror = () => {
+          if (!mountedRef.current) return
+          setStatus('error')
+          setErrorMsg('WebSocket error')
         }
-      }, 25000)
-    })()
+
+        ws.onclose = () => {
+          if (pingRef.current) { clearInterval(pingRef.current); pingRef.current = null }
+          // Reconnect with exponential backoff — same pattern as useGlobalNotifications
+          if (!mountedRef.current) return
+          setStatus('reconnecting')
+          const delay = Math.min(reconnectDelayRef.current, 30000)
+          reconnectDelayRef.current = Math.min(delay * 2, 30000)
+          scheduleReconnect(delay)
+        }
+
+        pingRef.current = setInterval(() => {
+          if (ws!.readyState === WebSocket.OPEN) {
+            ws!.send(JSON.stringify({ type: 'ping' }))
+          }
+        }, 25000)
+      })()
+    }
+
+    connect()
 
     return () => {
+      mountedRef.current = false
       cancelled = true
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = null
+      }
       if (pingRef.current) { clearInterval(pingRef.current); pingRef.current = null }
-      try { ws?.close() } catch {}
-      wsRef.current = null
+      if (wsRef.current) {
+        wsRef.current.onclose = null  // prevent reconnect from firing on deliberate close
+        try { wsRef.current.close() } catch {}
+        wsRef.current = null
+      }
     }
   }, [sessionId])
 
@@ -897,7 +939,7 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
     setIsThinking(false)
   }, [])
 
-  const isConnecting = externalLoading || status === 'connecting'
+  const isConnecting = externalLoading || status === 'connecting' || status === 'reconnecting'
   const effectiveError = externalError || (status === 'error' ? errorMsg : null)
   const inputDisabled = isConnecting || !!effectiveError
   const canSend = (input.trim().length > 0 || attachedFiles.length > 0) && !inputDisabled && status !== 'running'
