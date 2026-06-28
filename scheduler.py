@@ -71,7 +71,7 @@ def release_lock():
     PID_FILE.unlink(missing_ok=True)
 
 
-def run_adw(name: str, script: str, args: str = ""):
+def run_adw(name: str, script: str, args: str = "", timeout: int = 900):
     """Execute a routine as subprocess."""
     now = datetime.now().strftime("%H:%M")
     script_path = ROUTINES_DIR / script
@@ -87,7 +87,7 @@ def run_adw(name: str, script: str, args: str = ""):
             cmd,
             shell=True,
             cwd=str(WORKSPACE),
-            timeout=900,
+            timeout=timeout,
             capture_output=True,
             text=True,
         )
@@ -159,9 +159,9 @@ def _load_routines_from_yaml(schedule, config_path: Path, is_plugin: bool = Fals
             # use it as-is. Only prepend "custom/" for bare filenames from plugin YAMLs.
             script_rel = script if ("/" in script) else f"custom/{script}"
             if r.get("interval"):
-                schedule.every(int(r["interval"])).minutes.do(run_adw, name, script_rel, args)
+                schedule.every(int(r["interval"])).minutes.do(run_adw, name, script_rel, args, r.get("timeout", 900))
             elif r.get("time"):
-                schedule.every().day.at(r["time"]).do(run_adw, name, script_rel, args)
+                schedule.every().day.at(r["time"]).do(run_adw, name, script_rel, args, r.get("timeout", 900))
 
         for r in config.get("weekly", []) or []:
             if not r.get("enabled", True):
@@ -181,7 +181,7 @@ def _load_routines_from_yaml(schedule, config_path: Path, is_plugin: bool = Fals
             days = r.get("days", [day])
             for d in days:
                 getattr(schedule.every(), d, schedule.every().friday).at(time_str).do(
-                    run_adw, name, script_rel, args
+                    run_adw, name, script_rel, args, r.get("timeout", 900)
                 )
 
         global _monthly_routines
@@ -311,7 +311,7 @@ def main():
         if now.day == 1 and now.hour == 8 and not monthly_ran:
             for r in _monthly_routines:
                 if r.get("enabled", True):
-                    run_adw(r.get("name", r.get("script", "")), f"custom/{r['script']}", r.get("args", ""))
+                    run_adw(r.get("name", r.get("script", "")), f"custom/{r['script']}", r.get("args", ""), r.get("timeout", 900))
             monthly_ran = True
         elif now.day != 1:
             monthly_ran = False
