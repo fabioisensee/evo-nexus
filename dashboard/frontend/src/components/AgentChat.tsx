@@ -146,10 +146,13 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
       if (!mountedRef.current) return
       reconnectTimerRef.current = setTimeout(() => {
         if (!mountedRef.current) return
-        fetch(`${TS_HTTP}/api/health`)
-          .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`) })
+        const _ac = new AbortController()
+        const _tid = setTimeout(() => _ac.abort(), 5000)
+        fetch(`${TS_HTTP}/api/health`, { signal: _ac.signal })
+          .then(res => { clearTimeout(_tid); if (!res.ok) throw new Error(`HTTP ${res.status}`) })
           .then(() => { if (mountedRef.current) connect() })
           .catch(() => {
+            clearTimeout(_tid)
             // Server still down — back off to max and retry
             reconnectDelayRef.current = 30000
             scheduleReconnect(30000)
@@ -166,7 +169,10 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
         // 1) HTTP preflight — fails fast on ECONNREFUSED so we can show a real error
         //    instead of hanging in 'connecting' forever (same pattern as AgentTerminal).
         try {
-          const res = await fetch(`${TS_HTTP}/api/health`)
+          // ponytail: AbortController 5s — sem esse timeout, fetch pendurado congela a UI indefinidamente
+          const ac = new AbortController()
+          const tid = setTimeout(() => ac.abort(), 5000)
+          const res = await fetch(`${TS_HTTP}/api/health`, { signal: ac.signal }).finally(() => clearTimeout(tid))
           if (!res.ok) throw new Error(`HTTP ${res.status}`)
         } catch {
           if (!mountedRef.current) return
@@ -321,6 +327,12 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
       })()
     }
 
+    // ponytail: sessionStorage cache — exibe histórico instantaneamente no F5 enquanto WS reconecta
+    const cached = sessionStorage.getItem(`chat_${sessionId}`)
+    if (cached) {
+      try { setMessages(JSON.parse(cached)) } catch {}
+    }
+
     connect()
 
     return () => {
@@ -338,6 +350,15 @@ export default function AgentChat({ agent, sessionId, accentColor = '#00FFA7', e
       }
     }
   }, [sessionId])
+
+  // Persist chat history in sessionStorage for instant F5 restore
+  useEffect(() => {
+    if (sessionId && messages.length > 0) {
+      try {
+        sessionStorage.setItem(`chat_${sessionId}`, JSON.stringify(messages.slice(-100)))
+      } catch {}
+    }
+  }, [messages, sessionId])
 
   // Revoke object URLs on unmount
   useEffect(() => {

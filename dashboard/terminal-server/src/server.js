@@ -448,6 +448,20 @@ class TerminalServer {
       });
     });
 
+    // Return full chat history from JSONL logs — durable source for history view
+    this.app.get('/api/sessions/:sessionId/history', (req, res) => {
+      const session = this.claudeSessions.get(req.params.sessionId);
+      if (!session) return res.status(404).json({ error: 'Session not found' });
+      // JSONL is complete (with rewind applied); in-memory chatHistory is the fallback
+      const sdkId = session.sdkSessionId || req.params.sessionId;
+      const fromLog = this.chatLogger.read(session.agentName, sdkId);
+      if (fromLog.length > 0) {
+        return res.json({ messages: fromLog, source: 'jsonl', count: fromLog.length });
+      }
+      const messages = session.chatHistory || [];
+      res.json({ messages, source: 'memory', count: messages.length });
+    });
+
     // Bind a session to a ticket (Feature 1.3 — session binding)
     this.app.post('/api/sessions/:sessionId/ticket', (req, res) => {
       const session = this.claudeSessions.get(req.params.sessionId);

@@ -11,7 +11,9 @@ import {
   Trash2,
   ChevronDown,
   ChevronRight,
+  History,
 } from 'lucide-react'
+import { TS_HTTP } from '../lib/terminal-url'
 
 export interface ChatSession {
   id: string
@@ -70,6 +72,11 @@ export default function ChatSessionList({
   const [archivedOpen, setArchivedOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const editInputRef = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const [historySession, setHistorySession] = useState<ChatSession | null>(null)
+  const [historyMessages, setHistoryMessages] = useState<any[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
 
   const activeSessions = sessions.filter(s => !s.archived)
   const archivedSessions = sessions.filter(s => s.archived)
@@ -153,6 +160,34 @@ export default function ChatSessionList({
   const contextSession = contextMenu
     ? sessions.find(s => s.id === contextMenu.sessionId) ?? null
     : null
+
+  async function openHistory(session: ChatSession) {
+    setContextMenu(null)
+    setHistorySession(session)
+    setHistoryMessages([])
+    setHistoryError(null)
+    setHistoryLoading(true)
+    dialogRef.current?.showModal()
+    try {
+      const res = await fetch(`${TS_HTTP}/api/sessions/${session.id}/history`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      setHistoryMessages(data.messages || [])
+    } catch (e: any) {
+      setHistoryError(e.message || 'Erro ao carregar histórico')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  function msgText(msg: any): string {
+    if (msg.role === 'user') return msg.text || ''
+    if (msg.role === 'system') return msg.text || ''
+    if (msg.role === 'assistant' && Array.isArray(msg.blocks)) {
+      return msg.blocks.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n')
+    }
+    return ''
+  }
 
   function renderSession(session: ChatSession, isArchived = false) {
     const isActive = session.id === activeSessionId
@@ -336,6 +371,13 @@ export default function ChatSessionList({
         >
           <button
             className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-[#c9d1d9] hover:bg-white/5 transition-colors"
+            onClick={() => openHistory(contextSession)}
+          >
+            <History size={13} className="text-[#667085]" />
+            Ver histórico
+          </button>
+          <button
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-[#c9d1d9] hover:bg-white/5 transition-colors"
             onClick={() => startRename(contextSession)}
           >
             <Edit2 size={13} className="text-[#667085]" />
@@ -360,6 +402,46 @@ export default function ChatSessionList({
           </button>
         </div>
       )}
+
+      {/* History dialog — ponytail: <dialog> nativo, zero deps, fecha com Escape */}
+      <dialog
+        ref={dialogRef}
+        className="rounded-xl border border-[#21262d] bg-[#0d1117] text-[#c9d1d9] p-0 max-w-2xl w-full max-h-[80vh] shadow-2xl backdrop:bg-black/60"
+        onClick={(e) => { if (e.target === dialogRef.current) dialogRef.current?.close() }}
+      >
+        <div className="flex flex-col h-full max-h-[80vh]">
+          <div className="flex items-center justify-between px-5 py-4 border-b border-[#21262d] flex-shrink-0">
+            <div>
+              <p className="text-sm font-semibold text-[#e6edf3]">{historySession?.name}</p>
+              <p className="text-[11px] text-[#667085] mt-0.5">
+                {historyLoading ? 'Carregando…' : `${historyMessages.length} mensagens`}
+              </p>
+            </div>
+            <button
+              onClick={() => dialogRef.current?.close()}
+              className="text-[#667085] hover:text-[#c9d1d9] text-lg leading-none px-1"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 min-h-0">
+            {historyError && (
+              <p className="text-red-400 text-sm">{historyError}</p>
+            )}
+            {!historyLoading && !historyError && historyMessages.length === 0 && (
+              <p className="text-[#667085] text-sm">Nenhuma mensagem encontrada.</p>
+            )}
+            {historyMessages.map((msg: any, i: number) => (
+              <div key={msg.uuid || i} className={`text-[12px] leading-relaxed ${msg.role === 'user' ? 'text-[#e6edf3]' : msg.role === 'system' ? 'text-[#667085] italic' : 'text-[#7ee787]'}`}>
+                <span className="font-semibold uppercase text-[10px] tracking-wider opacity-60 mr-2">
+                  {msg.role === 'user' ? 'você' : msg.role === 'assistant' ? 'agente' : 'sistema'}
+                </span>
+                <span className="whitespace-pre-wrap break-words">{msgText(msg)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </dialog>
     </div>
   )
 }

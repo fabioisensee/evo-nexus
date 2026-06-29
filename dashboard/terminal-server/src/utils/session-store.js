@@ -46,7 +46,7 @@ class SessionStore {
                     lastAccessed: session.lastAccessed || Date.now(),
                     // Chat mode data
                     mode: session.mode || null,
-                    chatHistory: Array.isArray(session.chatHistory) ? session.chatHistory.slice(-50) : [], // Keep last 50 messages
+                    chatHistory: Array.isArray(session.chatHistory) ? session.chatHistory.slice(-200) : [], // Keep last 200 messages
                     sdkSessionId: session.sdkSessionId || null,
                     // Ticket binding (Feature 1.3)
                     ticketId: session.ticketId || null,

@@ -77,6 +77,9 @@ app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["REMEMBER_COOKIE_DURATION"] = timedelta(days=30)
 # SameSite=Strict prevents cross-origin cookie riding (CSRF defense layer 1).
 app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SECURE"] = not app.debug
+app.config["REMEMBER_COOKIE_SECURE"] = not app.debug
 
 # --- JSON encoding for API responses ---
 # With ensure_ascii=True (Flask default) jsonify escapes every non-ASCII
@@ -884,6 +887,7 @@ from routes.knowledge_public import bp as knowledge_public_bp
 from routes.knowledge_proxy import bp as knowledge_proxy_bp
 from routes.knowledge_v1 import bp as knowledge_v1_bp
 from routes.databases import bp as databases_bp
+from routes.conciliacao import bp as conciliacao_bp
 from routes.plugins import bp as plugins_bp
 from routes.mcp_servers import bp as mcp_servers_bp
 from routes.plugin_public_pages import bp as plugin_public_pages_bp
@@ -957,6 +961,7 @@ app.register_blueprint(knowledge_public_bp)
 app.register_blueprint(knowledge_proxy_bp)
 app.register_blueprint(knowledge_v1_bp)
 app.register_blueprint(databases_bp)
+app.register_blueprint(conciliacao_bp)
 app.register_blueprint(plugins_bp)
 app.register_blueprint(mcp_servers_bp)
 # B2.0: plugin public pages (unauthenticated, token-bound portals)
@@ -1158,4 +1163,5 @@ if __name__ == "__main__":
     # dashboard/backend/*.py take effect without a manual restart. Disabled by
     # default — production runs with a fixed process managed by systemd/docker.
     dev_mode = os.getenv("EVONEXUS_DEV") == "1"
-    app.run(host="0.0.0.0", port=port, debug=dev_mode, use_reloader=dev_mode)
+    bind_host = os.getenv("EVONEXUS_BIND", "127.0.0.1")
+    app.run(host=bind_host, port=port, debug=dev_mode, use_reloader=dev_mode)
