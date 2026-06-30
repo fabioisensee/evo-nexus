@@ -48,7 +48,6 @@ INTEGRATIONS = [
     {"name": "Instagram", "keys": ["SOCIAL_INSTAGRAM_"], "category": "social", "prefix": True},
     {"name": "LinkedIn", "keys": ["SOCIAL_LINKEDIN_"], "category": "social", "prefix": True},
     {"name": "Evolution API", "keys": ["EVOLUTION_API_KEY", "EVOLUTION_API_URL"], "category": "messaging"},
-    {"name": "Evolution Go", "keys": ["EVOLUTION_GO_KEY", "EVOLUTION_GO_URL"], "category": "messaging"},
     {"name": "Evo CRM", "keys": ["EVO_CRM_TOKEN", "EVO_CRM_URL"], "category": "crm"},
     {"name": "AI Image Creator", "keys": ["AI_IMG_CREATOR_"], "category": "creative", "prefix": True},
     # Note: LLM providers (OpenAI, Anthropic, Gemini) are NOT listed here.

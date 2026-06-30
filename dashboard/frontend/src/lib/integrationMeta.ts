@@ -91,14 +91,6 @@ const INTEGRATION_META: IntegrationMeta[] = [
     ],
   },
   {
-    id: 'evolution go',
-    description: 'Canal WhatsApp via Evolution Go',
-    fields: [
-      { envKey: 'EVOLUTION_GO_KEY', label: 'API Key', hint: 'Chave de acesso do Evolution Go', required: true },
-      { envKey: 'EVOLUTION_GO_URL', label: 'API URL', hint: 'URL base do Evolution Go', required: true },
-    ],
-  },
-  {
     id: 'evo crm',
     description: 'CRM + agentes de IA (produto principal)',
     fields: [

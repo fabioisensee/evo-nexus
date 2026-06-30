@@ -34,7 +34,6 @@
 |------|-----------|
 | `EvolutionAPI/evolution-api` | Main API (open source) |
 | `EvolutionAPI/evo-ai` | CRM + AI agents |
-| `EvolutionAPI/evolution-go` | Evolution Go (EvoGo) |
 | `EvolutionAPI/evo-crm-community` | CRM Community edition |
 | `EvolutionAPI/EVO-METHOD` | Evo Methodology |
 
